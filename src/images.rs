@@ -857,7 +857,7 @@ fn hue(rgb: [u8; 3]) -> f32 {
 /// colours, each weighed toward vivid mid-tones so black borders and white
 /// text lose, with the bucket's average colour.
 fn art_buckets(decoded: &image::DynamicImage) -> Option<Vec<(u64, [u8; 3])>> {
-    let small = decoded.thumbnail(48, 48).to_rgb8();
+    let small = decoded.thumbnail(48, 48).into_rgb8();
     let mut buckets: HashMap<(u8, u8, u8), (u64, [u64; 3])> = HashMap::new();
     for pixel in small.pixels() {
         let [r, g, b] = pixel.0;
@@ -899,6 +899,10 @@ const COVER_BLUR: f32 = 1.5;
 
 /// Softened covers held at once, for library artwork seen recently.
 const HELD_COVERS: usize = 64;
+
+/// A scroll may show dozens of rows while their preview images are
+/// decoding. Leave the foreground cover and the UI room to work.
+const PREPARING_COVERS: usize = 2;
 
 #[derive(Default)]
 pub struct LyricsBackdrop {
@@ -1076,10 +1080,29 @@ impl SoftenedCovers {
         loader: &ArtLoader,
         uri: &str,
     ) -> Option<egui::TextureHandle> {
+        self.get_or_request(ctx, loader, uri, false).cloned()
+    }
+
+    /// Warm a library row's preview. Returning a handle nobody will draw
+    /// would take the texture manager's write lock twice per row and frame.
+    pub(crate) fn prepare(&mut self, ctx: &egui::Context, loader: &ArtLoader, uri: &str) {
+        self.get_or_request(ctx, loader, uri, true);
+    }
+
+    fn get_or_request(
+        &mut self,
+        ctx: &egui::Context,
+        loader: &ArtLoader,
+        uri: &str,
+        preparing: bool,
+    ) -> Option<&egui::TextureHandle> {
         self.receive_ready(ctx);
         if let Some(cover) = self.textures.get_mut(uri) {
             cover.last_used = Instant::now();
-            return Some(cover.texture.clone());
+            return Some(&cover.texture);
+        }
+        if preparing && self.pending.len() >= PREPARING_COVERS {
+            return None;
         }
         if self.failed.contains(uri)
             || self.pending.contains(uri)
@@ -1095,9 +1118,24 @@ impl SoftenedCovers {
             self.failed.insert(uri.to_string());
             return None;
         }
-        // Read from the disk cache, or the network, rather than from egui's
-        // decoded image: painted covers let that go once their texture
-        // exists, and their encoded bytes along with it.
+        // The row's normal artwork request owns the initial load. Do not
+        // launch a second download for the preview. Share the ready bytes
+        // before this frame's painter releases them. A previously painted
+        // cover can still be softened from the disk cache. A page that is
+        // actually opened never has to wait for a row to be painted.
+        let retained = if preparing {
+            let entries = loader
+                .inner
+                .entries
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            match entries.get(uri) {
+                Some(Entry::Ready { bytes, .. }) => bytes.clone(),
+                _ => return None,
+            }
+        } else {
+            None
+        };
         self.retry_at.remove(uri);
         self.pending.insert(uri.to_string());
         let ready_tx = self.ready_tx.clone();
@@ -1105,7 +1143,11 @@ impl SoftenedCovers {
         let ctx = ctx.clone();
         let inner = Arc::clone(&loader.inner);
         loader.inner.runtime.spawn(async move {
-            let result = match inner.fetch(&ready_uri).await {
+            let source = match retained {
+                Some(bytes) => Ok(bytes),
+                None => inner.fetch(&ready_uri).await,
+            };
+            let result = match source {
                 Ok(bytes) => inner
                     .runtime
                     .spawn_blocking(move || blurred_background(&bytes, COVER_BLUR))
@@ -1125,7 +1167,7 @@ fn blurred_background(bytes: &[u8], sigma: f32) -> Option<egui::ColorImage> {
 }
 
 fn blurred_image(image: image::DynamicImage, sigma: f32) -> egui::ColorImage {
-    let image = image.thumbnail(256, 256).blur(sigma).to_rgba8();
+    let image = image.thumbnail(256, 256).blur(sigma).into_rgba8();
     egui::ColorImage::from_rgba_unmultiplied(
         [image.width() as usize, image.height() as usize],
         image.as_raw(),
@@ -1171,9 +1213,9 @@ fn scaled(image: image::DynamicImage, pixels: u32) -> egui::ColorImage {
         // and so optimised even in a development build of this one.
         image
             .resize_exact(width, height, image::imageops::FilterType::Lanczos3)
-            .to_rgba8()
+            .into_rgba8()
     } else {
-        image.to_rgba8()
+        image.into_rgba8()
     };
     egui::ColorImage::from_rgba_unmultiplied(
         [image.width() as usize, image.height() as usize],
@@ -1893,6 +1935,69 @@ mod tests {
         assert!(covers.pending.is_empty());
         assert!(!covers.failed.contains("offline"));
         assert!(covers.retry_at.contains_key("offline"));
+    }
+
+    #[test]
+    fn preparing_library_previews_shares_ready_bytes_and_bounds_background_work() {
+        // A current-thread runtime keeps every task queued until the
+        // main painter has let go of the source bytes.
+        let runtime = artwork_test_runtime();
+        let dir =
+            std::env::temp_dir().join(format!("spotifast-prepared-covers-{}", std::process::id()));
+        let loader = artwork_test_loader(&runtime, dir.clone());
+        let ctx = egui::Context::default();
+        let mut covers = SoftenedCovers::default();
+        let url = |i: usize| format!("http://127.0.0.1:1/preview/{i}");
+        covers.prepare(&ctx, &loader, &url(0));
+        loader
+            .inner
+            .entries
+            .lock()
+            .unwrap()
+            .insert(url(0), Entry::Pending);
+        covers.prepare(&ctx, &loader, &url(0));
+        assert!(
+            covers.pending.is_empty(),
+            "a preview must not race the row download"
+        );
+        for i in 0..=PREPARING_COVERS {
+            let Bytes::Shared(bytes) = png([1, 2, 3]) else {
+                unreachable!()
+            };
+            loader.inner.entries.lock().unwrap().insert(
+                url(i),
+                Entry::Ready {
+                    retained: bytes.len(),
+                    bytes: Some(bytes),
+                    last_used: Instant::now(),
+                },
+            );
+            covers.prepare(&ctx, &loader, &url(i));
+            covers.prepare(&ctx, &loader, &url(i));
+            assert!(loader.release_bytes(&url(i)));
+        }
+        assert_eq!(covers.pending.len(), PREPARING_COVERS);
+        assert!(!covers.pending.contains(&url(PREPARING_COVERS)));
+        // A real page request still gets a turn as soon as it arrives.
+        let page = url(PREPARING_COVERS + 1);
+        cached_png(&loader, &page, [4, 5, 6]);
+        assert!(covers.texture(&ctx, &loader, &page).is_none());
+        assert!(covers.pending.contains(&page));
+        runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while !covers.pending.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                    covers.receive_ready(&ctx);
+                }
+            })
+            .await
+            .unwrap();
+        });
+        assert!(covers.retry_at.is_empty());
+        assert_eq!(covers.textures.len(), PREPARING_COVERS + 1);
+        assert!(covers.textures.contains_key(&page));
+        assert!(covers.texture(&ctx, &loader, &url(0)).is_some());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
