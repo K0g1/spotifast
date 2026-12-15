@@ -1101,6 +1101,22 @@ fn place_skin(source: &std::path::Path, folder: &std::path::Path) -> std::io::Re
     written.map(|()| name)
 }
 
+/// Keep every preview on a fictional *newer* version as the fork ships.
+#[cfg(feature = "demo")]
+fn sample_update() -> crate::updates::Release {
+    let version = format!(
+        "{}.{}.{}",
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        env!("CARGO_PKG_VERSION_MINOR"),
+        env!("CARGO_PKG_VERSION_PATCH").parse::<u128>().unwrap() + 1,
+    );
+    crate::updates::Release {
+        url: crate::updates::release_page(&version),
+        version,
+        published_at: None,
+    }
+}
+
 /// Select sample pages and UI states for deterministic, unauthenticated demos.
 /// The By You fixtures cover owned rows and an intentionally unmatched search.
 #[cfg(feature = "demo")]
@@ -1596,28 +1612,19 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                     crate::settings::LanguageChoice::Locale(crate::i18n::Locale::German);
                 app.locale = crate::i18n::Locale::German;
             }
-            "update" => {
-                app.update = Some(crate::updates::Release {
-                    version: "0.7.1".into(),
-                    url: crate::updates::release_page("0.7.1"),
-                    published_at: None,
-                });
-            }
+            "update" => app.update = Some(sample_update()),
             // The update window with a download ready to install.
             "update-ready" => {
+                let release = sample_update();
                 let installation = crate::updates::Installation {
-                    executable: "/opt/spotifast/spotifast".into(),
+                    executable: app.dirs.cache.join(crate::updates::CONFIG.slug),
                     kind: crate::updates::Kind::Portable,
                 };
-                app.update = Some(crate::updates::Release {
-                    version: "0.18.0".into(),
-                    url: crate::updates::release_page("0.18.0"),
-                    published_at: None,
-                });
                 app.update_support = Some(Ok(installation.clone()));
                 app.update_download = crate::updates::DownloadState::Ready(Box::new(
-                    crate::updates::Prepared::sample(installation, "0.18.0"),
+                    crate::updates::Prepared::sample(installation, &release.version),
                 ));
+                app.update = Some(release);
                 app.show_update = true;
             }
             // Show both switches and the fork's release origin.
@@ -1628,17 +1635,12 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
             // each way Spotifast is installed.
             "update-aur" | "update-homebrew" | "update-apt" | "update-copr" | "update-nixos"
             | "update-deb" | "update-flatpak" | "update-appimage" => {
-                let version = "0.18.0";
                 let reason = if surface == "update-appimage" {
                     crate::updates::Unsupported::NotWritable
                 } else {
                     crate::updates::Unsupported::NotPortable
                 };
-                app.update = Some(crate::updates::Release {
-                    version: version.into(),
-                    url: crate::updates::release_page(version),
-                    published_at: None,
-                });
+                app.update = Some(sample_update());
                 app.update_support = Some(Err(crate::updates::Notice::from(&reason)));
                 app.show_update = true;
             }
