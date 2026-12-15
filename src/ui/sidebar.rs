@@ -632,6 +632,13 @@ pub(super) fn show_beside(
         if let Some(rect) = art_rect {
             if floating_art {
                 paint_grid_art_mask(app, &body, rect);
+                if presentation.moving {
+                    // The still cover hides the grid behind it. While the
+                    // cover is fading, use the shell's unfaded painter under
+                    // the art face so text and covers don't ghost through.
+                    ui.painter()
+                        .rect_filled(rect, CornerRadius::same(8), palette.panel);
+                }
             }
             paint_expanded_art(app, &mut body, rect);
         }

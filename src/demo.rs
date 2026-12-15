@@ -2157,6 +2157,7 @@ mod tests {
         let (ctx, mut app) = accessible_app("library-slide");
         app.settings.sidebar_width = 350.0;
         app.settings.sidebar_grid = true;
+        app.settings.art_expanded = true;
         let width = 1440.0;
         let draw =
             |app: &mut App, time, events| library_motion_frame(&ctx, app, time, width, events);
@@ -2222,6 +2223,25 @@ mod tests {
         assert!(
             (30.0..59.0).contains(&home),
             "Home is not lost beyond the left edge: {home}"
+        );
+
+        let backing_count = midpoint
+            .shapes
+            .iter()
+            .filter(|shape| match &shape.shape {
+                egui::Shape::Rect(painted) => {
+                    painted.fill == app.palette.panel
+                        && painted.corner_radius == egui::CornerRadius::same(8)
+                        && painted.rect.width() > 200.0
+                        && painted.rect.top() > 250.0
+                        && shape.clip_rect.right() <= side_mid.right() + 0.01
+                }
+                _ => false,
+            })
+            .count();
+        assert_eq!(
+            backing_count, 1,
+            "the fading cover has one opaque backing, not ghost rows underneath"
         );
 
         draw(&mut app, 0.06, drawer_shortcut());
