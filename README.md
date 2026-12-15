@@ -2,22 +2,34 @@
   <img src="docs/assets/images/logo.svg" alt="Spotifast logo" width="88" height="88">
 </p>
 
-<h1 align="center">Spotifast</h1>
-
-<p align="center"><strong>Spotify, native and fast.</strong><br>A lightweight music app for Linux, macOS, and Windows.</p>
+<h1 align="center">Spotifast Motion</h1>
 
 <p align="center">
-  <a href="https://spotifast.rocks/download/"><strong>Download</strong></a> ·
-  <a href="https://spotifast.rocks/getting-started/">Getting started</a> ·
-  <a href="https://spotifast.rocks/using-spotifast/">User guide</a> ·
-  <a href="CONTRIBUTING.md">Contribute</a>
+  <strong>An independent Apple Silicon fork of <a href="https://github.com/crmne/spotifast">Spotifast</a>.</strong><br>
+  <a href="https://github.com/K0g1/spotifast/releases/latest"><strong>Download for macOS</strong></a> ·
+  <a href="#install">Install</a> · <a href="PACKAGING.md">Build from source</a> · <a href="LICENSE">MIT license</a>
 </p>
 
-<p align="center">
-  <a href="Cargo.toml"><img src="https://img.shields.io/badge/Built_with-Rust-1ed760" alt="Built with Rust"></a>
-  <a href="https://spotifast.rocks/download/"><img src="https://img.shields.io/badge/Linux_%C2%B7_macOS_%C2%B7_Windows-24292f" alt="Linux, macOS, and Windows"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1ed760" alt="MIT license"></a>
-</p>
+## What's different
+
+- **Settings → Appearance → Global frame rate** follows the current display by
+  default. Select **120 fps** for that ceiling on a ProMotion Mac, or **60 fps**
+  to use less power. The system can vary the actual presentation rate. Power
+  saving and lower visualizer limits still apply. Static views don't need a
+  permanent 120 Hz timer.
+- The Mac renderer prefers Metal, with OpenGL available as a fallback.
+  Listening activity, Queue and Lyrics share a sliding panel. Rapid toggles
+  can reverse the transition. macOS **Reduce motion** skips it.
+- Library rows prepare their artwork and text on demand. Search results,
+  Home and podcast pages avoid copying entire collections every frame.
+- Automatic app update checks and installs start **off**. **Settings → About →
+  Check for updates** checks [this fork](https://github.com/K0g1/spotifast/releases)
+  only. In **Updates**, enable checks alone for notifications, or **Update
+  automatically** to download signed updates and install them on the next start.
+  Turning checks off also turns automatic installation off. The Spotify
+  Soloist playback runtime has its own independent lifecycle.
+
+## About Spotifast
 
 Spotifast is a Spotify client written in Rust with
 [egui](https://www.egui.rs) and [fastframe](https://fastframe.dev), the
@@ -83,17 +95,18 @@ Spotify lyrics without changing players.
 
 ## Install
 
-On Linux and macOS, run:
+1. Download the **macos-arm64.dmg** from [Motion releases](https://github.com/K0g1/spotifast/releases/latest).
+   This is a build for Apple Silicon, not Intel. The package is ad-hoc signed,
+   not Apple-notarized. macOS may ask for approval or block first launch.
+   Verify the download against the signed checksums before running it.
+2. Open the disk image and drag **Spotifast Motion.app** to **Applications**.
+   Launch it from Applications, not from the disk image.
+3. Sign in using the regular setup below. The fork keeps its own settings,
+   cache and credentials. It won't reuse an upstream sign-in. To go back,
+   quit Motion and launch your existing Spotifast app.
 
-```sh
-curl -fsSL https://spotifast.rocks/install | sh
-```
-
-On Linux it adds Plenty's signed package repository and installs Spotifast,
-so it updates with your system; on a Mac it uses Homebrew. On Windows, run
-the installer from the [Download page](https://spotifast.rocks/download/#windows).
-If none of that fits, the Download page has
-[every other way to install](https://spotifast.rocks/download/#if-the-installer-doesnt-work).
+The project website, installer scripts and package managers referenced in
+upstream documentation distribute **the original app**, not this build.
 
 ## Start listening
 
@@ -146,19 +159,18 @@ controls, and fullscreen mode.
 
 ## Guides and help
 
-The complete guide lives at **[spotifast.rocks](https://spotifast.rocks/)**.
+The upstream playback guide lives at **[spotifast.rocks](https://spotifast.rocks/)**.
 
 | You want to… | Read |
 |---|---|
 | Sign in, set up playback, or configure themes, fonts, and proxies | [Getting started](https://spotifast.rocks/getting-started/) |
-| Learn shortcuts, command-line controls, and updates | [Everyday use](https://spotifast.rocks/using-spotifast/) |
+| Learn shortcuts and command-line controls | [Everyday use](https://spotifast.rocks/using-spotifast/) |
 | Check storage sizes, clear cached audio and find stored files | [Settings and files](https://spotifast.rocks/settings-and-files/) |
 | Understand scrolling performance and reduce loading delays | [Make it even faster](https://spotifast.rocks/make-it-even-faster/) |
 | Fix "Spotify refused the audio key" or "Spotify is being slow" | [When something goes wrong](https://spotifast.rocks/troubleshooting/) |
 | Understand what is stored and sent | [Privacy](https://spotifast.rocks/privacy/) · [How it connects](https://spotifast.rocks/how-it-connects/) |
 | Check Spotify and librespot limitations | [What Spotify allows](https://spotifast.rocks/what-spotify-allows/) |
 | Is it safe for my account? | [Account safety](https://spotifast.rocks/what-is-spotifast/#account-safety) |
-| Report a bug or propose a feature | Read [Contributing](CONTRIBUTING.md), then use the [issue forms](https://github.com/crmne/spotifast/issues/new/choose). |
 
 ## Contributing
 
@@ -208,12 +220,3 @@ Spotifast is an independent project and is not affiliated with Spotify.
 Spotify is a trademark of Spotify AB.
 
 Licensed under the [MIT License](LICENSE).
-
-## Star history
-
-<a href="https://www.star-history.com/?repos=crmne%2Fspotifast&amp;type=date">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=crmne/spotifast&amp;type=date&amp;theme=dark">
-    <img alt="Spotifast GitHub stars over time" src="https://api.star-history.com/chart?repos=crmne/spotifast&amp;type=date">
-  </picture>
-</a>

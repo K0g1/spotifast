@@ -1,4 +1,53 @@
-# Packaging
+# Spotifast Motion for Apple Silicon
+
+Build on an arm64 Mac with Xcode Command Line Tools, CMake, Python 3 and
+rustup (the toolchain is pinned in `rust-toolchain.toml`). From a clean checkout:
+
+```sh
+cargo fmt --all --check
+cargo test --locked --all-targets --features demo
+bash packaging/macos/motion.sh
+```
+
+The script creates a fresh `dist/motion` folder; pass a different, unused
+folder as the first argument to build again. It builds the locked release
+with default features, creates **Spotifast Motion.app**, bundles third-party
+notices and source, signs the app ad hoc by default, mounts the image read-only,
+then checks its identity, signature, architecture, version, link dependencies
+and SHA-256. The read-only Motion workflow also starts the mounted app on a
+disposable GitHub-hosted Mac and separately captures demo UI with local artwork.
+It cannot publish a release.
+
+For a stable release, tag the verified commit `vX.Y.Z`. Publish
+`spotifast-motion-vX.Y.Z-macos-arm64.dmg`, `checksums.txt` and
+`checksums.txt.sig` together. Sign the unmodified checksum file **offline**
+using the fork publisher key. The signature is raw Ed25519 (64 bytes), not
+a hex string or an Apple signature. Keep private material outside this repo.
+A stable app follows stable releases only. If signing or verification fails,
+stop: don't substitute an unsigned checksum or another channel.
+
+## Verify a download
+
+From this source checkout, using OpenSSL 3 and Python 3, set `downloads` to
+the folder containing the three files. Check that the public key in
+`assets/update-public-key.hex` matches a trusted copy before use.
+
+```sh
+public_key="$(mktemp)"
+python3 -c 'from pathlib import Path; import sys; sys.stdout.buffer.write(bytes.fromhex("302a300506032b6570032100" + Path("assets/update-public-key.hex").read_text().strip()))' > "$public_key"
+openssl pkeyutl -verify -pubin -inkey "$public_key" -keyform DER -rawin \
+  -in "$downloads/checksums.txt" -sigfile "$downloads/checksums.txt.sig" && \
+  (cd "$downloads" && shasum -a 256 --check checksums.txt)
+rm -f "$public_key"
+```
+
+Expect a successful signature verification **and** an `OK` checksum for the DMG.
+The sections below describe upstream packaging, not the Motion release process.
+The original upstream deployment workflows are disabled for this fork.
+
+---
+
+## Upstream packaging
 
 [`native-packages.yaml`](native-packages.yaml) is the packaging configuration:
 it pins the shared CLI and nFPM versions and declares Linux amd64/arm64 inputs,
