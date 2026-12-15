@@ -29366,7 +29366,8 @@ mod tests {
             let view = raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
             view.occluded = Some(covered);
             view.focused = Some(true);
-            let _ = ctx.run_ui(raw, |ui| app.sync_power(ui.ctx()));
+            let mut frame = ctx.run_ui(raw, |ui| app.sync_power(ui.ctx()));
+            frame.textures_delta.clear();
             assert_eq!(app.visualiser_fps().is_none(), covered);
         }
     }
