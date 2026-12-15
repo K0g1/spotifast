@@ -713,7 +713,7 @@ pub fn blend(base: Color32, tint: Color32, amount: f32) -> Color32 {
 }
 
 fn toasts(app: &mut App, ctx: &egui::Context, bottom_offset: f32) {
-    if app.toasts.is_empty() {
+    if app.toasts.is_empty() || ctx.input(|input| input.viewport().visible() == Some(false)) {
         return;
     }
     let palette = app.palette;
@@ -725,9 +725,12 @@ fn toasts(app: &mut App, ctx: &egui::Context, bottom_offset: f32) {
         .interactable(false)
         .show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
+            let now = std::time::Instant::now();
+            let mut next_frame = std::time::Duration::MAX;
             for toast in &app.toasts {
-                let (alpha, next) = crate::app::toast_frame(toast.created.elapsed(), reduced);
-                ctx.request_repaint_after(next);
+                let (alpha, next) =
+                    crate::app::toast_frame(now.saturating_duration_since(toast.created), reduced);
+                next_frame = next_frame.min(next);
                 ui.set_opacity(alpha);
                 Frame::new()
                     .fill(palette.overlay)
@@ -761,6 +764,7 @@ fn toasts(app: &mut App, ctx: &egui::Context, bottom_offset: f32) {
                         });
                     });
             }
+            ctx.request_repaint_after(next_frame);
         });
 }
 

@@ -2919,14 +2919,15 @@ pub fn card(
     }
     let mut play = false;
     if ui.is_rect_visible(rect) {
-        let hovered = ui.rect_contains_pointer(rect);
-        if hovered {
+        let hovered = ui.is_enabled() && ui.rect_contains_pointer(rect);
+        let hover = crate::motion::hover_fade(ui, "cover-card", response.id, hovered, false);
+        if hover > 0.0 {
             ui.painter().rect_filled(
                 rect,
                 CornerRadius::same(theme::RADIUS),
                 palette
                     .surface_hover
-                    .gamma_multiply(if palette.dark { 0.8 } else { 1.0 }),
+                    .gamma_multiply(hover * if palette.dark { 0.8 } else { 1.0 }),
             );
         }
         let image_rect = Rect::from_min_size(rect.min + vec2(PAD, PAD), Vec2::splat(image_size));
@@ -2973,30 +2974,25 @@ pub fn card(
         ui.painter()
             .galley(subtitle_pos, subtitle_galley, palette.secondary);
 
-        if playable && hovered {
+        if playable && (hovered || hover > 0.0) {
             let button_rect = Rect::from_center_size(
                 pos2(image_rect.right() - 26.0, image_rect.bottom() - 26.0),
                 Vec2::splat(44.0),
             );
-            let mut child = ui.new_child(
-                UiBuilder::new()
-                    .max_rect(button_rect)
-                    .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
-            );
-            play = theme::circle_button(
-                &mut child,
+            play = theme::card_play_button(
+                ui,
+                response.id.with("card-play"),
+                button_rect,
                 if playing {
                     Icon::PauseFilled
                 } else {
                     Icon::PlayFilled
                 },
-                44.0,
-                palette.accent,
-                palette.accent_hover,
-                palette.on_accent,
+                &palette,
                 &gettext(app.locale, if playing { "Pause" } else { "Play" }),
-            )
-            .clicked();
+                hovered,
+                hover,
+            );
         }
     }
     crate::autoscroll::row(ui, &response);
@@ -3361,10 +3357,17 @@ pub fn thin_slider_at(
         }
     });
     if ui.is_rect_visible(rect) {
-        let active = response.hovered()
-            || response.has_focus()
+        let directly_editing = response.has_focus()
             || response.dragged()
-            || dragging_value.is_some();
+            || dragging_value.is_some()
+            || response.is_pointer_button_down_on();
+        let hover = crate::motion::hover_fade(
+            ui,
+            "thin-slider",
+            response.id,
+            response.enabled() && (response.hovered() || directly_editing),
+            directly_editing,
+        );
         let bar = Rect::from_center_size(rect.center(), vec2(rect.width(), 4.0));
         let track_color = if palette.dark {
             Color32::from_white_alpha(50)
@@ -3376,11 +3379,20 @@ pub fn thin_slider_at(
             bar.min,
             pos2(bar.left() + bar.width() * shown.clamp(0.0, 1.0), bar.max.y),
         );
-        let fill = if active { palette.accent } else { palette.text };
+        let fill = if hover <= 0.0 {
+            palette.text
+        } else if hover >= 1.0 {
+            palette.accent
+        } else {
+            super::blend(palette.text, palette.accent, hover)
+        };
         ui.painter().rect_filled(filled, 2.0, fill);
-        if active {
-            ui.painter()
-                .circle_filled(pos2(filled.right(), bar.center().y), 6.0, palette.text);
+        if hover > 0.0 {
+            ui.painter().circle_filled(
+                pos2(filled.right(), bar.center().y),
+                4.0 + 2.0 * hover,
+                palette.text.gamma_multiply(hover),
+            );
         }
     }
     event
@@ -4380,6 +4392,149 @@ mod tests {
             f(ui);
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn card_play_reveals_without_reassigning_neighbor_ids_or_catching_exit_clicks() {
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let size = vec2(610.0, 380.0);
+        let mut paint = |time, events| {
+            let mut cards = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    cards = Some(
+                        ui.horizontal(|ui| {
+                            ["First", "Second"].map(|title| {
+                                card(
+                                    ui,
+                                    &mut app,
+                                    None,
+                                    title,
+                                    "Artist",
+                                    CardCover::square(false),
+                                )
+                            })
+                        })
+                        .inner,
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            let [first, second] = cards.unwrap();
+            (first, second, output.shapes)
+        };
+        let play_center = |r: Rect| r.min + Vec2::splat(12.0 + CARD_ART - 26.0);
+        fn opacity(shapes: &[egui::epaint::ClippedShape], at: egui::Pos2) -> u8 {
+            shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Circle(circle)
+                        if circle.center.distance(at) < 0.1 && circle.radius > 19.0 =>
+                    {
+                        Some(circle.fill.a())
+                    }
+                    _ => None,
+                })
+                .unwrap_or(0)
+        }
+        let (first, neighbor, _) = paint(0.0, Vec::new());
+        let at = play_center(first.response.rect);
+        let movement = |at| vec![egui::Event::PointerMoved(at)];
+        let click = |at| {
+            let event = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            vec![egui::Event::PointerMoved(at), event(true), event(false)]
+        };
+        paint(0.01, movement(at));
+        let (_, next, halfway) = paint(0.06, movement(at));
+        assert_eq!(neighbor.response.id, next.response.id);
+        assert!((1..255).contains(&opacity(&halfway, at)));
+        let (_, _, fully) = paint(0.13, movement(at));
+        assert_eq!(opacity(&fully, at), 255);
+        let (played, _, _) = paint(0.14, click(at));
+        assert!(
+            played.play && !played.clicked,
+            "child action wins over the card"
+        );
+        let off = pos2(580.0, 360.0);
+        paint(0.15, movement(off));
+        let (_, next, outgoing) = paint(0.20, movement(off));
+        assert_eq!(neighbor.response.id, next.response.id);
+        assert!((1..255).contains(&opacity(&outgoing, at)));
+        let (_, _, gone) = paint(0.32, movement(off));
+        assert_eq!(opacity(&gone, at), 0);
+        let (first, second, _) = paint(0.34, click(next.response.rect.center()));
+        assert!(!first.play && second.clicked && !second.play);
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn slider_hover_fades_but_press_and_reduced_motion_show_the_handle_immediately() {
+        let ctx = egui::Context::default();
+        let palette = Palette::dark();
+        let rect = Rect::from_min_size(pos2(40.0, 30.0), vec2(180.0, 22.0));
+        let id = egui::Id::unique("thin-slider-fade-test");
+        let frame = |time, at, press: bool| {
+            let mut events = vec![egui::Event::PointerMoved(at)];
+            if press {
+                events.push(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let mut event = SliderEvent::None;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    event = thin_slider_at(ui, &palette, id, "Seek", 0.5, rect, None);
+                },
+            );
+            out.textures_delta.clear();
+            let handle = out
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Circle(c) if (4.0..=6.0).contains(&c.radius) => Some(c.fill.a()),
+                    _ => None,
+                })
+                .unwrap_or(0);
+            (handle, event)
+        };
+        let off = pos2(260.0, 80.0);
+        let on = rect.center();
+        frame(0.0, off, false);
+        assert_eq!(frame(0.010, on, false).0, 0);
+        assert!((1..255).contains(&frame(0.055, on, false).0));
+        assert_eq!(frame(0.120, on, false).0, 255);
+        frame(0.130, off, false);
+        assert!((1..255).contains(&frame(0.180, off, false).0));
+        assert_eq!(frame(0.270, off, false).0, 0);
+        crate::motion::apply(&ctx, true);
+        assert_eq!(frame(0.290, on, false).0, 255);
+        assert_eq!(frame(0.300, off, false).0, 0);
+        crate::motion::apply(&ctx, false);
+        frame(0.31, on, false);
+        let (alpha, event) = frame(0.32, on, true);
+        assert_eq!(alpha, 255);
+        assert!(matches!(event, SliderEvent::Dragging(v) if (v - 0.5).abs() < 0.001));
     }
 
     #[test]

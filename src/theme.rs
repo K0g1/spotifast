@@ -853,10 +853,14 @@ pub(crate) fn disc_scale(ui: &egui::Ui, response: &Response) -> f32 {
     } else {
         1.0
     };
-    let key = egui::Id::unique("active-control-disc");
+    disc_scale_towards(ui, response.id, target)
+}
+
+fn disc_scale_towards(ui: &egui::Ui, id: egui::Id, target: f32) -> f32 {
+    let key = egui::Id::unique(("active-control-disc", ui.ctx().viewport_id()));
     let old = ui
         .data(|data| data.get_temp::<DiscLift>(key))
-        .filter(|lift| lift.id == response.id);
+        .filter(|lift| lift.id == id);
     if target == 1.0 && old.is_none() {
         return 1.0;
     }
@@ -877,7 +881,7 @@ pub(crate) fn disc_scale(ui: &egui::Ui, response: &Response) -> f32 {
             data.insert_temp(
                 key,
                 DiscLift {
-                    id: response.id,
+                    id,
                     from: scale,
                     to: target,
                     start: now,
@@ -891,6 +895,73 @@ pub(crate) fn disc_scale(ui: &egui::Ui, response: &Response) -> f32 {
         ui.data_mut(|data| data.remove::<DiscLift>(key));
     }
     scale
+}
+
+/// A card's play affordance keeps its interaction and its opacity separate.
+/// It stays paint-only while fading out, so an invisible child can never
+/// steal a click or focus. Unlike opening a new Ui on hover, sensing an
+/// explicit ID does not change the IDs of the cards that follow it.
+#[allow(clippy::too_many_arguments, reason = "the card's explicit affordance")]
+pub(crate) fn card_play_button(
+    ui: &egui::Ui,
+    id: egui::Id,
+    rect: Rect,
+    icon: Icon,
+    palette: &Palette,
+    tooltip: &str,
+    active: bool,
+    opacity: f32,
+) -> bool {
+    if active {
+        let response = ui.interact(rect, id, Sense::click());
+        return paint_circle_button(
+            ui,
+            rect,
+            response,
+            icon,
+            rect.width(),
+            palette.accent.gamma_multiply(opacity),
+            palette.accent_hover.gamma_multiply(opacity),
+            palette.on_accent.gamma_multiply(opacity),
+            tooltip,
+        )
+        .clicked();
+    }
+    if opacity > 0.0 {
+        let scale = disc_scale_towards(ui, id, 1.0);
+        paint_circle_face(
+            ui,
+            rect,
+            icon,
+            rect.width() / 2.0 * scale,
+            disc_fill(palette.accent, palette.accent_hover, scale).gamma_multiply(opacity),
+            palette.on_accent.gamma_multiply(opacity),
+        );
+    }
+    false
+}
+
+fn disc_fill(fill: Color32, hover: Color32, scale: f32) -> Color32 {
+    if scale <= 1.0 {
+        return fill;
+    }
+    if scale >= 1.05 {
+        return hover;
+    }
+    let mix = (scale - 1.0) / 0.05;
+    Color32::from(egui::Rgba::from(fill) * (1.0 - mix) + egui::Rgba::from(hover) * mix)
+}
+
+fn paint_circle_face(
+    ui: &egui::Ui,
+    rect: Rect,
+    icon: Icon,
+    radius: f32,
+    fill: Color32,
+    icon_color: Color32,
+) {
+    ui.painter().circle_filled(rect.center(), radius, fill);
+    paint_icon(ui, icon, rect, rect.width() * 0.46, icon_color);
 }
 
 /// Names and paints a circle button at `rect`, sensed by `response`.
@@ -912,16 +983,15 @@ fn paint_circle_button(
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), tooltip));
     if ui.is_rect_visible(rect) {
-        let hovered = response.hovered();
-        // Animate the vector disc, not the hit box or SVG raster size.
-        let radius = diameter / 2.0 * disc_scale(ui, &response);
-        let fill = if hovered { fill_hover } else { fill };
-        ui.painter().circle_filled(rect.center(), radius, fill);
-        let icon_size = diameter * 0.46;
-        let offset = play_glyph_offset(icon, icon_size);
-        let icon_rect =
-            egui::Rect::from_center_size(rect.center() + offset, Vec2::splat(icon_size));
-        icon.image(icon_color, icon_size).paint_at(ui, icon_rect);
+        // The disc's fill rises on the same curve as its size, instead of
+        // popping to a new colour on the first pointer event.
+        let scale = disc_scale(ui, &response);
+        let radius = diameter / 2.0 * scale;
+        let fill = disc_fill(fill, fill_hover, scale);
+        // The rect is the allocated layout, not necessarily a square on a
+        // compressed window. The nominal diameter keeps SVG sizing stable.
+        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(diameter));
+        paint_circle_face(ui, icon_rect, icon, radius, fill, icon_color);
     }
     focus_ring(ui, &response);
     if tooltip.is_empty() {

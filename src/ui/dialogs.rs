@@ -666,19 +666,17 @@ mod tests {
 fn cover_art(app: &mut App, ctx: &egui::Context, url: &str, shown: Option<&str>, title: &str) {
     let palette = app.palette;
     let side = cover_art_side(ctx.content_rect().size());
-    let response = egui::Modal::new(egui::Id::unique("cover-art"))
-        .frame(Frame::new().shadow(egui::epaint::Shadow {
-            offset: [0, 10],
-            blur: 40,
-            spread: 0,
-            color: palette.shadow,
-        }))
-        .backdrop_color(egui::Color32::from_black_alpha(if palette.dark {
-            190
-        } else {
-            150
-        }))
-        .show(ctx, |ui| {
+    // Use the same time-based fade, inert exit snapshot and opener focus
+    // restoration as the other dialogs. Keep only the art, centered and
+    // clickable, with the standard modal scrim.
+    let mut open = true;
+    let response = fastframe_ui::Dialog::new("cover-art")
+        .width(side + 2.0)
+        .padding(0.0)
+        .close_button(false)
+        .centered()
+        .entrance(fastframe_ui::DialogEntrance::Fade)
+        .show(ctx, &mut open, |ui| {
             let (rect, cover) =
                 ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::click());
             cover.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, title));
@@ -695,10 +693,14 @@ fn cover_art(app: &mut App, ctx: &egui::Context, url: &str, shown: Option<&str>,
                 theme::Icon::Music,
                 Some(app.backend.art()),
             );
-            cover.clicked()
+            if cover.clicked() {
+                ui.close();
+            }
         });
-    app.dialog_rect = Some(response.response.rect);
-    if response.inner || response.should_close() {
+    if let Some(surface) = &response.response {
+        app.dialog_rect = Some(surface.rect);
+    }
+    if response.closed || !open {
         app.actions.push(Action::CloseDialog);
     }
 }
@@ -718,6 +720,78 @@ mod cover_art_tests {
         assert_eq!(cover_art_side(egui::vec2(1240.0, 800.0)), 640.0);
         assert_eq!(cover_art_side(egui::vec2(760.0, 620.0)), 524.0);
         assert_eq!(cover_art_side(egui::vec2(100.0, 100.0)), 120.0);
+    }
+
+    #[test]
+    fn the_cover_art_scrim_fades_in_and_out_and_is_instant_under_reduce_motion() {
+        use crate::app::{App, AppOptions};
+        use crate::backend::Waker;
+        use crate::model::Dialog;
+        use crate::paths::AppDirs;
+        use crate::settings::Settings;
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let root =
+            std::env::temp_dir().join(format!("spotifast-cover-fade-{}", std::process::id()));
+        let mut app = App::new(
+            &Waker::default(),
+            AppDirs {
+                config: root.join("config"),
+                state: root.join("state"),
+                cache: root.join("cache"),
+            },
+            Settings::default(),
+            AppOptions {
+                media_controls: false,
+                restore_sign_in: false,
+                tray: false,
+                autostart: false,
+            },
+        );
+        let cover = || Dialog::CoverArt {
+            url: "bytes://test-no-cover".into(),
+            shown: None,
+            title: "Cover".into(),
+        };
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 620.0));
+        let frame = |app: &mut App, t: f64| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(t),
+                predicted_dt: 1.0 / 120.0,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| super::show(app, ui.ctx()));
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(r) if r.rect == screen => Some(r.fill.a()),
+                    _ => None,
+                })
+                .max()
+                .unwrap_or(0)
+        };
+        assert_eq!(frame(&mut app, 0.0), 0);
+        app.dialog = Some(cover());
+        frame(&mut app, 0.1);
+        let half = frame(&mut app, 0.15);
+        let full = frame(&mut app, 0.29);
+        assert!(0 < half && half < full, "enter {half} < {full}");
+        app.dialog = None;
+        frame(&mut app, 0.30);
+        let half = frame(&mut app, 0.36);
+        assert!(0 < half && half < full, "exit {half} < {full}");
+        assert_eq!(frame(&mut app, 0.55), 0);
+
+        crate::motion::apply(&ctx, true);
+        app.dialog = Some(cover());
+        frame(&mut app, 0.60);
+        assert_eq!(frame(&mut app, 0.62), full);
+        app.dialog = None;
+        assert_eq!(frame(&mut app, 0.64), 0);
+        app.backend.shutdown();
     }
 }
 

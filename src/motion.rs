@@ -95,6 +95,134 @@ pub fn scroll(ctx: &egui::Context, seconds: f32) -> egui::style::ScrollAnimation
     }
 }
 
+/// An immediate-mode reveal must not leave an animation behind every row or
+/// card that scrolled past. A channel keeps only four recently affected
+/// widgets in this viewport, enough for an outgoing and incoming hover.
+#[derive(Clone, Copy, Default)]
+struct HoverFades([Option<HoverFade>; 4]);
+
+#[derive(Clone, Copy)]
+struct HoverFade {
+    id: egui::Id,
+    from: f32,
+    open: bool,
+    began: f64,
+    frame: u64,
+}
+
+impl HoverFade {
+    fn to(self) -> f32 {
+        f32::from(u8::from(self.open))
+    }
+
+    fn sample(self, now: f64) -> f32 {
+        // Faster entrance, unhurried exit. Use elapsed time, never frame
+        // count, so the same interaction feels the same on a 60/120 Hz screen.
+        let seconds = if self.open { 0.105 } else { 0.13 };
+        let t = ((now - self.began) / seconds).clamp(0.0, 1.0) as f32;
+        if t >= 1.0 {
+            return self.to();
+        }
+        let eased = t * t * (3.0 - 2.0 * t);
+        self.from + (self.to() - self.from) * eased
+    }
+}
+
+impl HoverFades {
+    fn at(&self, id: egui::Id) -> Option<usize> {
+        self.0
+            .iter()
+            .position(|fade| fade.is_some_and(|fade| fade.id == id))
+    }
+
+    fn advance(
+        &mut self,
+        id: egui::Id,
+        open: bool,
+        instant: bool,
+        now: f64,
+        frame: u64,
+    ) -> (f32, bool) {
+        let slot = self.at(id);
+        let old = slot
+            .and_then(|slot| self.0[slot])
+            .filter(|fade| frame.saturating_sub(fade.frame) <= 1);
+        if !open && (old.is_none() || instant) {
+            if let Some(slot) = slot {
+                self.0[slot] = None;
+            }
+            return (0.0, false);
+        }
+        let mut fade = if let Some(old) = old.filter(|old| old.open == open && !instant) {
+            old
+        } else {
+            HoverFade {
+                id,
+                from: if instant {
+                    f32::from(u8::from(open))
+                } else {
+                    old.map_or(0.0, |old| old.sample(now))
+                },
+                open,
+                began: now,
+                frame,
+            }
+        };
+        fade.frame = frame;
+        let amount = fade.sample(now);
+        let moving = amount != fade.to();
+        if !open && !moving {
+            if let Some(slot) = slot {
+                self.0[slot] = None;
+            }
+        } else {
+            let slot = slot.unwrap_or_else(|| {
+                self.0
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, entry)| entry.map(|entry| entry.frame))
+                    .map_or(0, |(index, _)| index)
+            });
+            self.0[slot] = Some(fade);
+        }
+        (amount, moving)
+    }
+}
+
+/// A subtle, bounded fade for controls revealed by hover. Interaction uses
+/// the actual hover predicate, not the animated opacity. Passing `instant`
+/// keeps press/drag or keyboard focus visible on their first frame.
+pub(crate) fn hover_fade(
+    ui: &egui::Ui,
+    channel: &'static str,
+    id: egui::Id,
+    open: bool,
+    instant: bool,
+) -> f32 {
+    let ctx = ui.ctx();
+    let key = egui::Id::unique(("spotifast-hover-fades", ctx.viewport_id(), channel));
+    let mut states = ctx
+        .data(|data| data.get_temp::<HoverFades>(key))
+        .unwrap_or_default();
+    // Do not allocate or touch the clock for an untouched control.
+    if !open && states.at(id).is_none() {
+        return 0.0;
+    }
+    let (now, hidden) = ui.input(|input| (input.time, input.viewport().visible() == Some(false)));
+    let frame = ctx.cumulative_frame_nr();
+    let instant = instant || hidden || reduced(ctx);
+    let (amount, moving) = states.advance(id, open && !hidden, instant, now, frame);
+    if states.0.iter().all(Option::is_none) {
+        ctx.data_mut(|data| data.remove::<HoverFades>(key));
+    } else {
+        ctx.data_mut(|data| data.insert_temp(key, states));
+    }
+    if moving {
+        ctx.request_repaint();
+    }
+    amount
+}
+
 #[cfg(windows)]
 fn system_reduced(_desktop_animations: Option<bool>) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -125,6 +253,83 @@ fn system_reduced(desktop_animations: Option<bool>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hover_fades_are_time_based_reversible_and_sleep_at_the_ends() {
+        let id = egui::Id::unique("control");
+        let mut state = HoverFades::default();
+        assert_eq!(state.advance(id, false, false, 0.0, 0), (0.0, false));
+        assert_eq!(state.advance(id, true, false, 0.0, 1), (0.0, true));
+        let (middle, moving) = state.advance(id, true, false, 0.0525, 2);
+        assert!((middle - 0.5).abs() < 0.001 && moving);
+        assert_eq!(state.advance(id, false, false, 0.0525, 2), (middle, true));
+        let (exiting, moving) = state.advance(id, false, false, 0.0925, 3);
+        assert!((0.0..middle).contains(&exiting) && moving);
+        assert_eq!(state.advance(id, true, false, 0.0925, 3), (exiting, true));
+        assert_eq!(state.advance(id, true, false, 0.2, 4), (1.0, false));
+        assert_eq!(state.advance(id, false, false, 0.201, 5), (1.0, true));
+        assert_eq!(state.advance(id, false, false, 0.335, 6), (0.0, false));
+        assert!(state.0.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn many_pointer_crossings_use_constant_state_and_an_unseen_widget_does_not_flash() {
+        let mut state = HoverFades::default();
+        for n in 0..10_000 {
+            let id = egui::Id::unique(n);
+            if n > 0 {
+                state.advance(egui::Id::unique(n - 1), false, false, n as f64 * 0.01, n);
+            }
+            state.advance(id, true, false, n as f64 * 0.01, n);
+        }
+        assert_eq!(state.0.iter().flatten().count(), 4);
+        let id = egui::Id::unique(9_999_u64);
+        assert_eq!(state.advance(id, false, false, 105.0, 10_002), (0.0, false));
+        assert!(state.at(id).is_none());
+        assert_eq!(state.advance(id, true, true, 106.0, 10_003), (1.0, false));
+        assert_eq!(state.advance(id, false, true, 106.0, 10_003), (0.0, false));
+    }
+
+    #[test]
+    fn visible_hover_ticks_only_during_fade_and_reduced_motion_is_instant() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("visible");
+        let frame = |t, show| {
+            let mut amount = -1.0;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(t),
+                    ..Default::default()
+                },
+                |ui| {
+                    amount = hover_fade(ui, "test", id, show, false);
+                },
+            );
+            output.textures_delta.clear();
+            (
+                amount,
+                output.viewport_output[&egui::ViewportId::ROOT].repaint_delay,
+            )
+        };
+        for t in [0.0, 0.016, 0.032] {
+            assert_eq!(frame(t, false).0, 0.0);
+        }
+        let (alpha, delay) = frame(1.0, true);
+        assert_eq!(alpha, 0.0);
+        assert_eq!(delay, Duration::ZERO);
+        assert!((0.0..1.0).contains(&frame(1.05, true).0));
+        assert_eq!(frame(1.15, true).0, 1.0);
+        for t in [1.16, 1.17, 1.18] {
+            let (alpha, delay) = frame(t, true);
+            assert_eq!(alpha, 1.0);
+            if t > 1.16 {
+                assert_ne!(delay, Duration::ZERO);
+            }
+        }
+        apply(&ctx, true);
+        assert_eq!(frame(1.19, false).0, 0.0);
+        assert_eq!(frame(1.20, true).0, 1.0);
+    }
 
     #[test]
     fn the_system_is_asked_at_most_once_a_second() {

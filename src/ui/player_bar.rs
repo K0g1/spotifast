@@ -493,18 +493,40 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
             app.actions.push(Action::Open(Page::Show(id.clone())));
         }
     }
-    if offer_expand && (cover_response.hovered() || over_expand) {
-        let expand = ui.interact(
-            expand_rect,
-            egui::Id::unique("now-playing-art-expand"),
-            Sense::click(),
+    let expand_id = egui::Id::unique("now-playing-art-expand");
+    let expand_focused = ui.memory(|memory| memory.has_focus(expand_id));
+    let expand_visible =
+        offer_expand && (cover_response.hovered() || over_expand || expand_focused);
+    let reveal = crate::motion::hover_fade(
+        ui,
+        "now-playing-expand",
+        expand_id,
+        expand_visible,
+        !offer_expand || expand_focused,
+    );
+    if reveal > 0.0 {
+        ui.painter().circle_filled(
+            expand_rect.center(),
+            9.0,
+            palette.panel.gamma_multiply(0.9 * reveal),
         );
-        ui.painter()
-            .circle_filled(expand_rect.center(), 9.0, palette.panel.gamma_multiply(0.9));
-        Icon::ChevronUp.image(palette.text, 12.0).paint_at(
+        theme::paint_icon(
             ui,
-            Rect::from_center_size(expand_rect.center(), Vec2::splat(12.0)),
+            Icon::ChevronUp,
+            expand_rect,
+            12.0,
+            palette.text.gamma_multiply(reveal),
         );
+    }
+    if expand_visible {
+        let expand = ui.interact(expand_rect, expand_id, Sense::click());
+        expand.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::Role::Button,
+                true,
+                gettext(app.locale, "Enlarge cover").as_ref(),
+            )
+        });
         if expand.clicked() {
             app.settings.art_expanded = true;
             app.actions.push(Action::SettingsChanged);
