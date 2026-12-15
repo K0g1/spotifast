@@ -695,14 +695,14 @@ pub fn populate(app: &mut App) {
     // Search.
     app.search.query = "Bonobo".into();
     app.search.committed = "Bonobo".into();
-    app.search.results = Loadable::Loaded(SearchResults {
+    app.search.results = Loadable::Loaded(std::sync::Arc::new(SearchResults {
         tracks: Some(page(tracks.iter().take(10).cloned().collect())),
         artists: Some(page((0..6).map(artist).collect())),
         albums: Some(page((0..6).map(album).collect())),
         playlists: Some(page(playlists.iter().take(6).cloned().collect())),
         shows: Some(page((0..4).map(show).collect())),
         episodes: Some(page((0..4).map(|index| episode(index, 1)).collect())),
-    });
+    }));
     app.settings.search_history = vec!["Khruangbin".into(), "ambient".into(), "Rework".into()];
 
     // Playback: a remote speaker is playing the second playlist.
@@ -1720,7 +1720,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
             }
             "song-top-result" => {
                 if let Loadable::Loaded(results) = &mut app.search.results {
-                    results.artists = None;
+                    std::sync::Arc::make_mut(results).artists = None;
                 }
             }
             "finite-playlist" => {
@@ -6485,7 +6485,7 @@ mod tests {
     fn an_empty_search_half_is_not_reported_as_no_results_while_the_other_waits_or_fails() {
         let (ctx, mut app) = accessible_app("partial-search-status");
         app.search.committed = "new query".into();
-        app.search.results = Loadable::Loaded(SearchResults::default());
+        app.search.results = Loadable::Loaded(Default::default());
         for pending in [true, false] {
             app.search.catalogue_pending = pending;
             app.search.error = (!pending).then(|| "Search: network error".into());
@@ -7143,7 +7143,7 @@ mod tests {
         app.library.albums.items.clear();
         app.library.artists.items.clear();
         app.library.shows.items.clear();
-        app.search.results.get_mut().unwrap().albums = None;
+        Arc::make_mut(app.search.results.get_mut().unwrap()).albums = None;
         for (title, detail, view) in [
             (
                 "Late night focus",
@@ -7748,7 +7748,7 @@ mod tests {
                     )
                 }
             };
-            app.search.results = Loadable::Loaded(results);
+            app.search.results = Loadable::Loaded(results.into());
             app.saved.clear();
             search_frame(&ctx, &mut app, vec![]);
             let text = search_frame(&ctx, &mut app, vec![]);
@@ -7828,10 +7828,10 @@ mod tests {
             },
         ];
         let title = item.name.clone();
-        app.search.results = Loadable::Loaded(SearchResults {
+        app.search.results = Loadable::Loaded(Arc::new(SearchResults {
             tracks: Some(page(vec![item])),
             ..Default::default()
-        });
+        }));
         for (label, expected) in [
             ("Song title", title.clone()),
             ("Artist", "Ween, Guest".to_string()),
@@ -8007,10 +8007,10 @@ mod tests {
                 name: "Ween".into(),
                 uri: artist_id.map(|id| format!("spotify:artist:{id}")),
             }];
-            app.search.results = Loadable::Loaded(SearchResults {
+            app.search.results = Loadable::Loaded(Arc::new(SearchResults {
                 tracks: Some(page(vec![item])),
                 ..Default::default()
-            });
+            }));
             search_frame(&ctx, &mut app, vec![]);
             let text = search_frame(&ctx, &mut app, vec![]);
             let songs_left = text
@@ -8257,6 +8257,7 @@ mod tests {
                 app.search.filter = selected;
                 // Keep matching artist subtitles in song rows out of the card lookup.
                 if let Loadable::Loaded(results) = &mut app.search.results {
+                    let results = Arc::make_mut(results);
                     results.tracks = None;
                     results.episodes = None;
                 }

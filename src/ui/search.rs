@@ -39,7 +39,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         widgets::error_row(ui, app, &error, None);
     }
     let results = match &app.search.results {
-        Loadable::Loaded(results) => results.clone(),
+        Loadable::Loaded(results) => Arc::clone(results),
         Loadable::Loading | Loadable::NotLoaded => {
             if !pending {
                 widgets::skeleton_rows(ui, &palette, app.locale, 6);
@@ -120,10 +120,9 @@ fn recent(app: &mut App, ui: &mut egui::Ui) {
     }
     theme::section_title(ui, &palette, &gettext(app.locale, "Recent searches"));
     ui.add_space(6.0);
-    let history = app.settings.search_history.clone();
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-        for query in &history {
+        for query in &app.settings.search_history {
             let (response, forget) = theme::soft_button_dismiss(ui, &palette, Icon::Clock, query);
             if forget {
                 app.actions.push(Action::ForgetSearch(query.clone()));
@@ -449,13 +448,8 @@ fn songs(app: &mut App, ui: &mut egui::Ui, results: &SearchResults, limit: usize
     }
     theme::section_title(ui, &palette, &gettext(app.locale, "Songs"));
     ui.add_space(4.0);
-    let items: Vec<PlayableItem> = page
-        .items
-        .iter()
-        .cloned()
-        .map(PlayableItem::Track)
-        .collect();
-    for (index, item) in items.iter().take(limit).enumerate() {
+    for (index, track) in page.items.iter().take(limit).enumerate() {
+        let item = PlayableItem::Track(track.clone());
         // A search result plays on its own, and Spotify continues with what
         // follows it (autoplay), as the Spotify apps do; the other results are
         // not a queue. A one-song list loads as that song's own context.
@@ -466,7 +460,7 @@ fn songs(app: &mut App, ui: &mut egui::Ui, results: &SearchResults, limit: usize
             TrackRow {
                 index,
                 number: None,
-                item,
+                item: &item,
                 context: &context,
                 show_cover: true,
                 show_album: limit == usize::MAX,

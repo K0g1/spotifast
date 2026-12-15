@@ -834,7 +834,9 @@ pub struct SearchState {
     pub query: String,
     pub committed: String,
     pub serial: u64,
-    pub results: Loadable<SearchResults>,
+    /// Rendering holds a snapshot while drawing controls against the app.
+    /// New search pages normally update this in place between frames.
+    pub results: Loadable<Arc<SearchResults>>,
     pub results_serial: u64,
     pub playlists: Option<(u64, crate::api::models::Page<Playlist>)>,
     pub catalogue_pending: bool,

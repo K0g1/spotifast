@@ -8338,7 +8338,7 @@ impl App {
             self.search.results_serial = *serial;
         }
         if let Some(results) = self.search.results.get_mut() {
-            results.playlists = Some(page.clone());
+            std::sync::Arc::make_mut(results).playlists = Some(page.clone());
         }
     }
 
@@ -10110,7 +10110,7 @@ impl App {
                         if let Some(results) = self.search.results.get_mut()
                             && results.next_offset(&kind) == Some(offset)
                         {
-                            results.append(&kind, more);
+                            std::sync::Arc::make_mut(results).append(&kind, more);
                         }
                     }
                     Err(error) => self.search_failed(&gettext(self.locale, "Search"), error),
@@ -10135,7 +10135,7 @@ impl App {
                             .collect();
                         self.request_contains(uris);
                         self.remember_search(&query);
-                        self.search.results = Loadable::Loaded(results);
+                        self.search.results = Loadable::Loaded(results.into());
                         self.search.results_serial = serial;
                         self.show_search_playlists();
                     }
@@ -24142,6 +24142,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_search_frame_keeps_its_snapshot_as_the_other_half_arrives() {
+        let mut app = test_app("search-snapshot");
+        let serial = searching(&mut app, "radiohead");
+        app.handle_api(ApiResponse::Search {
+            query: "radiohead".into(),
+            serial,
+            result: Ok(catalogue_answer()),
+        });
+        let frame = Arc::clone(app.search.results.get().unwrap());
+        assert_eq!(Arc::strong_count(&frame), 2);
+        app.handle_api(ApiResponse::SearchPlaylists {
+            query: "radiohead".into(),
+            serial,
+            result: Ok(search_page("p")),
+        });
+        let next = app.search.results.get().unwrap();
+        assert!(!Arc::ptr_eq(&frame, next));
+        assert!(frame.playlists.is_none());
+        assert_eq!(next.playlists.as_ref().unwrap().items[0].id, "p");
+        assert_eq!(frame.tracks, next.tracks);
+    }
+
     /// Spotify answers a personal app at most ten of each kind, and leaves a
     /// null in place of each playlist it withholds (#1451). A page filtered
     /// to one kind continues from the next offset as it scrolls.
@@ -26739,7 +26762,7 @@ mod tests {
             },
             ..Default::default()
         });
-        app.search.results = Loadable::Loaded(SearchResults {
+        app.search.results = Loadable::Loaded(Arc::new(SearchResults {
             episodes: Some(ApiPage {
                 items: vec![Episode {
                     show: Some(show("search-show")),
@@ -26748,7 +26771,7 @@ mod tests {
                 ..Default::default()
             }),
             ..Default::default()
-        });
+        }));
 
         assert_eq!(app.known_show("saved-show").unwrap().id, "saved-show");
         assert_eq!(app.known_show("search-show").unwrap().id, "search-show");
