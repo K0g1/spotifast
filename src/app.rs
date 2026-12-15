@@ -4914,11 +4914,14 @@ impl App {
         {
             self.check_for_updates(false);
         }
-        // The step stays held while automatic updates are off, so turning
-        // them back on picks it up.
-        if !self.downloads_wait()
-            && self.update_offer() == Some(crate::updates::Offer::Automatic)
+        // Nothing held is the common case. Skip querying power and
+        // parsing versions on every frame, also while updates are off.
+        // A held download can resume when they are turned back on.
+        if self.held_update.is_some()
+            && self.settings.automatic_updates()
             && matches!(self.update_download, crate::updates::DownloadState::Idle)
+            && !self.downloads_wait()
+            && self.update_offer() == Some(crate::updates::Offer::Automatic)
             && let Some(step) = self.held_update.take()
         {
             self.take_update_step(step);
@@ -15459,7 +15462,7 @@ impl App {
     /// Takes an automatic update step now, or holds it until the connection
     /// is neither metered nor down.
     fn take_update_step(&mut self, step: HeldUpdate) {
-        if self.downloads_wait() || !self.settings.automatic_updates() {
+        if !self.settings.automatic_updates() || self.downloads_wait() {
             self.held_update = Some(step);
             return;
         }
