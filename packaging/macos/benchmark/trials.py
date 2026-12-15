@@ -170,6 +170,15 @@ def run_one(binaries, output, arm, cap, trial, pilot, observe=True):
     return problems
 
 
+def verify_binaries(binaries, build):
+    """Do not attribute a GUI trace to a revision using only its file name."""
+    for arm, revision in REVISIONS.items():
+        binary = binaries / f"{arm}.bin"
+        digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+        if (build[arm]["revision"] != revision or build[arm]["binary_sha256"] != digest):
+            raise ValueError(f"{arm} does not match build record")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binaries", type=Path)
@@ -183,6 +192,8 @@ def main():
         parser.error("Linux pilot requires Linux")
     output = args.output.resolve()
     output.mkdir(exist_ok=True)
+    if not args.linux_pilot:
+        verify_binaries(args.binaries, json.loads((output/"build.json").read_text()))
     failed = []
     for case in schedule(args.linux_pilot):
         try:

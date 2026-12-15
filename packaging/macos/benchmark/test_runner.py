@@ -1,11 +1,12 @@
 """No screen, process or network access needed."""
 import copy
+import hashlib
 import tempfile
 from pathlib import Path
 import unittest
 
 from instrument import instrument
-from trials import schedule, validate_stimulus
+from trials import REVISIONS, schedule, validate_stimulus, verify_binaries
 
 
 def synthetic():
@@ -70,6 +71,20 @@ class InputInvariants(unittest.TestCase):
         invalid = synthetic()
         invalid["library_toggles"].pop()
         self.assertTrue(validate_stimulus(invalid))
+
+    def test_mislabeled_binary_rejected(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)
+            records = {}
+            for arm, revision in REVISIONS.items():
+                binary = arm.encode()
+                (path / f"{arm}.bin").write_bytes(binary)
+                records[arm] = {"revision": revision,
+                                "binary_sha256": hashlib.sha256(binary).hexdigest()}
+            verify_binaries(path, records)
+            (path / "stock.bin").write_bytes(b"motion")
+            with self.assertRaises(ValueError):
+                verify_binaries(path, records)
 
     def test_never_instrument_checkouts(self):
         with tempfile.TemporaryDirectory() as d:
