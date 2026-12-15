@@ -40,6 +40,29 @@ def ui(*, renderer="Metal", epoch=HOST, clock=report.HOST_CLOCK, visible=1, powe
     }
 
 
+def library_ui(*, include_initial_frame=False, bad_transition=False):
+    data = ui()
+    data["columns"].append("library_visible")
+    for frame in data["frames"]:
+        frame.append(1)
+    data["phases"].append({"name": "library", "start_s": 6, "end_s": 10.8})
+    next_frame = data["frames"][-1][0] + 1
+    data["library_toggles"] = []
+    if include_initial_frame:
+        data["frames"].append([next_frame, 6.001, 2.0, 0, 0, 1, 1200, 800, 2, 0, 1, 1, 0, 1])
+        next_frame += 1
+    for action in range(16):
+        due = 6 + .3 * action
+        target_visible = action % 2
+        data["library_toggles"].append([due, due + .005, target_visible])
+        for frame in range(10):
+            state = 1 - target_visible if bad_transition and action == 8 else target_visible
+            data["frames"].append([next_frame, due + .012 + frame * .025, 2.0, 0, 0, 1,
+                                   1200, 800, 2, 0, 1, 1, 0, state])
+            next_frame += 1
+    return data
+
+
 def display(*, mode_hz=60, max_fps=120, clock_hz=60, virtualized=True,
             clock_mode=report.HOST_CLOCK, horizon_hz=None, width=2400):
     samples = []
@@ -350,6 +373,42 @@ class ReportTests(unittest.TestCase):
         self.run_fixture("motion-60-1", cap=60, ui_data=ui(scroll_hz=60))
         checks = report.summarize(self.out)["cap_sanity"]
         self.assertEqual(checks[0]["state"], "not_exercised")
+
+    def test_library_accepts_15_or_16_transition_edges_and_16_confirmed_targets(self):
+        for initial in (False, True):
+            run = self.run_fixture(ui_data=library_ui(include_initial_frame=initial), meta={"elapsed_s": 12})
+            phase = run["phases"]["library"]
+            self.assertEqual(run["state"], "recorded")
+            self.assertTrue(phase["workload_observed"])
+            self.assertEqual(phase["library"]["states_confirmed_by_deadline"], 16)
+            self.assertEqual(phase["library"]["state_changes"], 16 if initial else 15)
+            self.assertEqual(run["library_toggle_timing"]["count"], 16)
+
+    def test_library_missing_state_or_late_click_is_flagged_without_erasing_other_phases(self):
+        for mode in ("badpaint", "late", "nocOLUMN"):
+            data = library_ui(bad_transition=mode == "badpaint")
+            if mode == "late":
+                data["library_toggles"][-1][1] += .31
+            elif mode == "nocOLUMN":
+                data["columns"].pop()
+                for frame in data["frames"]:
+                    frame.pop()
+            run = self.run_fixture(ui_data=data, meta={"elapsed_s": 12})
+            self.assertEqual(run["state"], "partial")
+            self.assertFalse(run["phases"]["library"]["workload_observed"])
+            self.assertTrue(run["phases"]["scroll"]["workload_observed"])
+
+    def test_library_pair_gets_separate_timing_and_older_workload_isnt_pooled(self):
+        for trial in [1, 2]:
+            for arm in ("motion", "stock"):
+                self.run_fixture(f"{arm}-0-{trial}", arm=arm, trial=trial,
+                                 ui_data=library_ui() if trial == 1 else ui(), meta={"elapsed_s": 12})
+        result = report.summarize(self.out)
+        self.assertEqual(len(result["cohorts"]), 2)
+        new, old = result["paired_comparisons"]
+        self.assertIn("library", new["metrics"])
+        self.assertNotIn("library", old["metrics"])
+        self.assertIn("Library: Hz", report.markdown(result))
 
     def test_offscreen_or_growing_viewport_disqualifies_same_backend_fixture(self):
         self.run_fixture("stock-0-1", arm="stock")

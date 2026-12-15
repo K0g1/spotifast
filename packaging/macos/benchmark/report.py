@@ -18,7 +18,11 @@ import stat
 import tempfile
 
 SCHEMA_VERSION = 1
-PHASES = ("idle", "scroll", "drawer")
+REQUIRED_PHASES = ("idle", "scroll", "drawer")
+ACTIVE_PHASES = ("scroll", "drawer", "library")
+PHASES = ("idle", *ACTIVE_PHASES)
+LIBRARY_ACTIONS = 16
+LIBRARY_ACTION_STEP_S = .3
 UI_COLUMNS = (
     "frame", "t_s", "ui_ms", "offset_pt", "panel", "passes", "width_pt",
     "height_pt", "pixels_per_point", "screen_hz", "focused", "visible", "power_budget",
@@ -207,10 +211,29 @@ def envelope(raw, run_id, issues):
     return fields
 
 
+def toggle_records(raw, key, values, issues):
+    toggles = raw.get(key, [])
+    if not isinstance(toggles, list):
+        issue(issues, "invalid_toggle_table", f"{key} trace must be an array", "error")
+        return []
+    result = []
+    for row in toggles:
+        if not isinstance(row, list) or len(row) != 3:
+            issue(issues, "invalid_toggle", f"{key} trace row has an unexpected shape", "error")
+            continue
+        scheduled, dispatched, action = (finite(value, minimum=0, maximum=1e6) for value in row)
+        if (scheduled is None or dispatched is None or dispatched < scheduled or action not in values
+                or result and dispatched < result[-1][1]):
+            issue(issues, "invalid_toggle", f"{key} trace row has invalid times or action", "error")
+            continue
+        result.append((scheduled, dispatched, int(action)))
+    return result
+
+
 def read_ui(raw, issues):
     empty = {"renderer": None, "adapter": None, "timebase": None, "start_host_s": None,
              "phases": {}, "frames": [], "invalid_rows": 0, "excluded_phases": [],
-             "toggles": [], "active_hooks": None, "hidden_hooks": None}
+             "toggles": [], "library_toggles": [], "active_hooks": None, "hidden_hooks": None}
     if raw is None:
         return empty
     result = {**empty, "renderer": string(raw.get("renderer")),
@@ -234,13 +257,15 @@ def read_ui(raw, issues):
         phase = mapping(phase)
         name = phase.get("name")
         if name not in PHASES:
-            issue(issues, "unknown_phase", "Ignoring a UI phase outside idle, scroll and drawer")
+            issue(issues, "unknown_phase", f"Ignoring a UI phase outside {', '.join(PHASES)}")
             continue
         start = finite(phase.get("start_s"), minimum=0, maximum=1e6)
         end = finite(phase.get("end_s"), minimum=0, maximum=1e6)
         phases[name].append((start, end))
     for name in PHASES:
         items = phases[name]
+        if not items and name not in REQUIRED_PHASES:
+            continue
         if len(items) != 1 or None in items[0] or items[0][1] <= items[0][0]:
             issue(issues, "invalid_phase", f"Missing, duplicate or invalid {name} interval", "error")
             result["excluded_phases"].append(name)
@@ -267,6 +292,7 @@ def read_ui(raw, issues):
         issue(issues, "invalid_frame_table", "UI frames must be a JSON array", "error")
         return result
     positions = [cols.index(col) for col in UI_COLUMNS]
+    library_column = cols.index("library_visible") if "library_visible" in cols else None
     frames = result["frames"]
     for row in data:
         if not isinstance(row, list) or len(row) != len(cols):
@@ -275,7 +301,9 @@ def read_ui(raw, issues):
         f, t, ui, off, panel, passes, width, height, scale, hz, focus, visible, power = (
             finite(row[i]) for i in positions
         )
-        if (f is None or not (0 <= f < 2**53 and f.is_integer())
+        library_visible = finite(row[library_column]) if library_column is not None else None
+        if ((library_column is not None and library_visible not in (0, 1))
+                or f is None or not (0 <= f < 2**53 and f.is_integer())
                 or t is None or not 0 <= t <= 1e6 or ui is None or not 0 <= ui <= 1e7
                 or off is None or abs(off) > 1e9 or panel not in (0, 1, 2, 3)
                 or passes is None or not (1 <= passes <= 100 and passes.is_integer())
@@ -287,26 +315,15 @@ def read_ui(raw, issues):
             continue
         frames.append((int(f), t, ui, off, int(panel), int(passes), width, height, scale,
                        hz if hz is not None and 0 < hz <= 10000 else None,
-                       int(focus), int(visible), int(power)))
+                       int(focus), int(visible), int(power),
+                       int(library_visible) if library_visible is not None else None))
     if result["invalid_rows"]:
         issue(issues, "invalid_ui_rows",
               f"{result['invalid_rows']} UI rows were invalid or out of capture order", "error")
     if not frames:
         issue(issues, "no_ui_frames", "No usable UI frame rows were recorded", "error")
-    toggles = raw.get("toggles", [])
-    if not isinstance(toggles, list):
-        issue(issues, "invalid_toggle_table", "Toggle trace must be an array", "error")
-        toggles = []
-    for row in toggles:
-        if not isinstance(row, list) or len(row) != 3:
-            issue(issues, "invalid_toggle", "A toggle trace row has an unexpected shape", "error")
-            continue
-        scheduled, dispatched, action = (finite(value, minimum=0, maximum=1e6) for value in row)
-        if (scheduled is None or dispatched is None or dispatched < scheduled or action not in (0, 1, 2, 3)
-                or result["toggles"] and dispatched < result["toggles"][-1][1]):
-            issue(issues, "invalid_toggle", "A toggle trace row has invalid times or action", "error")
-            continue
-        result["toggles"].append((scheduled, dispatched, int(action)))
+    result["toggles"] = toggle_records(raw, "toggles", (0, 1, 2, 3), issues)
+    result["library_toggles"] = toggle_records(raw, "library_toggles", (0, 1), issues)
     for key in ("active_hooks", "hidden_hooks"):
         result[key] = integer(raw.get(key))
     return result
@@ -582,14 +599,37 @@ def summarize_metal(metal, ui, phases, issues, cap):
     return total
 
 
-def scene(name, bounds, frames, budget, cap, clock, issues):
+def transitions(values):
+    return [value for i, value in enumerate(values) if not i or values[i-1] != value]
+
+
+def library_workload(bounds, frames, toggles):
+    """The Library starts visible. Its first measured callback may already be collapsed."""
+    lo, hi = bounds
+    states = transitions([frame[13] for frame in frames if frame[13] is not None])
+    matches = []
+    for i, (due, sent, visible) in enumerate(toggles):
+        until = min(hi, due + LIBRARY_ACTION_STEP_S)
+        on_schedule = math.isclose(due, lo + i * LIBRARY_ACTION_STEP_S, abs_tol=1e-6)
+        matches.append(
+            on_schedule and due <= sent < until and visible == i % 2
+            and any(sent <= frame[1] < until and frame[13] == visible for frame in frames)
+        )
+    verified = len(toggles) == LIBRARY_ACTIONS and len(states) >= LIBRARY_ACTIONS and all(matches)
+    return {
+        "verified": verified, "states": states, "state_changes": max(0, len(states) - 1),
+        "actions_dispatched": len(toggles), "states_confirmed_by_deadline": sum(matches),
+    }
+
+
+def scene(name, bounds, frames, budget, cap, clock, issues, library_toggles):
     lo, hi = bounds
     frames = [frame for frame in frames if lo <= frame[1] < hi]
     times = [f[1] for f in frames]
     stride_gaps = sum(b[0] - a[0] - 1 for a, b in zip(frames, frames[1:]))
     consecutive_gaps = [(b[1] - a[1]) * 1000 for a, b in zip(frames, frames[1:]) if b[0] == a[0] + 1]
     panels = [frame[4] for frame in frames]
-    changes = [panel for i, panel in enumerate(panels) if not i or panels[i-1] != panel]
+    changes = transitions(panels)
     offsets = [frame[3] for frame in frames]
     span = max(offsets) - min(offsets) if offsets else None
     sizes = sorted({(round(f[6], 3), round(f[7], 3), round(f[8], 4)) for f in frames})
@@ -599,13 +639,20 @@ def scene(name, bounds, frames, budget, cap, clock, issues):
     visibility = Counter(f[11] for f in frames)
     power = Counter(f[12] for f in frames)
     nonzero_ts = len(times) >= 2
+    library = library_workload(bounds, frames, library_toggles) if name == "library" else None
     workload_ok = {
         "idle": bool(times),
         "scroll": span is not None and abs(span - SCROLL_TARGET_PT) <= SCROLL_TOLERANCE_PT,
         "drawer": set(changes) == {0, 1, 2, 3},
+        "library": library is not None and library["verified"],
     }[name]
     if not workload_ok and name != "idle":
-        detail = f"scroll span {span} pt; expected about 1000 pt" if name == "scroll" else f"drawer sampled panels {sorted(set(changes))}; expected 0, 1, 2 and 3"
+        if name == "scroll":
+            detail = f"scroll span {span} pt; expected about 1000 pt"
+        elif name == "drawer":
+            detail = f"drawer sampled panels {sorted(set(changes))}; expected 0, 1, 2 and 3"
+        else:
+            detail = f"Library painted {library['states_confirmed_by_deadline']}/{LIBRARY_ACTIONS} alternating targets in time"
         issue(issues, f"{name}_workload_incomplete", detail, "error")
     if stride_gaps:
         issue(issues, "ui_sequence_missing", f"{name}: {stride_gaps} frame indices are absent")
@@ -634,6 +681,7 @@ def scene(name, bounds, frames, budget, cap, clock, issues):
         "power_budget": {"normal": power[0], "saver": power[1], "background": power[2]},
         "scroll_span_pt": span, "scroll_travel_pt": sum(abs(b-a) for a, b in zip(offsets, offsets[1:])) if offsets else None,
         "panels_observed": sorted(set(changes)), "panel_sequence": changes,
+        **({"library": library} if library is not None else {}),
         "display_clock": clock, "display_budget": budget,
         "metal_surfaces": {},
         **budget_gaps(consecutive_gaps, budget, cap),
@@ -667,7 +715,8 @@ def summarize_run(root, run_id):
         sample_slice = [s for s in clock["samples"] if lo <= s[2] - ui["start_host_s"] < hi] if align else []
         phase_clock = clock_metrics(sample_slice, reliable=reliable_clock) if align else None
         budget = display_budget(phase_clock, run_clock, display["display"])
-        phases[name] = scene(name, (lo, hi), ui["frames"], budget, run["cap"], phase_clock, issues)
+        phases[name] = scene(name, (lo, hi), ui["frames"], budget, run["cap"], phase_clock, issues,
+                             ui["library_toggles"])
     for key in ("active_hooks", "hidden_hooks"):
         if run[key] is not None and ui[key] is not None and run[key] != ui[key]:
             issue(issues, "hook_count_disagreement", f"Run and UI disagree on {key}", "error")
@@ -687,9 +736,10 @@ def summarize_run(root, run_id):
         "ui_start_host_s": ui["start_host_s"], "ui_rows_retained": len(ui["frames"]),
         "ui_invalid_rows": ui["invalid_rows"], "phases": phases,
         "ui_hook_counts": {key: ui[key] for key in ("active_hooks", "hidden_hooks")},
-        "toggle_timing": {
-            "count": len(ui["toggles"]), "actions": [row[2] for row in ui["toggles"]],
-            "dispatch_delay_ms": quantiles((row[1]-row[0]) * 1000 for row in ui["toggles"]),
+        **{
+            summary: {"count": len(ui[key]), "actions": [row[2] for row in ui[key]],
+                      "dispatch_delay_ms": quantiles((row[1]-row[0]) * 1000 for row in ui[key])}
+            for key, summary in (("toggles", "toggle_timing"), ("library_toggles", "library_toggle_timing"))
         },
         "display": {**display, "clock": {**{k: v for k, v in clock.items() if k != "samples"},
                                          "phase_aligned": align and bool(clock["samples"]),
@@ -747,8 +797,10 @@ def comparable_pair(stock, motion):
         caveats.append("display metadata missing")
     if any(run["display"]["host"].get("virtualized") is not False for run in (stock, motion)):
         caveats.append("virtualized or unconfirmed physical display; not proof of ProMotion")
-    for phase in ("scroll", "drawer"):
+    for phase in ACTIVE_PHASES:
         a, b = (run["phases"].get(phase) for run in (stock, motion))
+        if phase == "library" and a is None and b is None:
+            continue
         if a is None or b is None:
             mismatch.append(f"{phase} timing window unavailable")
             continue
@@ -781,8 +833,9 @@ def comparable_pair(stock, motion):
             mismatch.append("scroll travel differs despite similar range")
         if phase == "drawer" and a["panel_sequence"] != b["panel_sequence"]:
             mismatch.append("drawer panel sequences differ")
-    if stock["toggle_timing"]["actions"] != motion["toggle_timing"]["actions"]:
-        mismatch.append("recorded toggle dispatch sequences differ")
+    for key in ("toggle_timing", "library_toggle_timing"):
+        if stock[key]["actions"] != motion[key]["actions"]:
+            mismatch.append(f"recorded {key.replace('_', ' ')} dispatch sequences differ")
     if stock.get("observers_requested") != motion.get("observers_requested") or (
             (stock["metal"]["status"] == "absent") != (motion["metal"]["status"] == "absent")):
         caveats.append("observation work may differ between arms; process resources include instrumentation")
@@ -868,12 +921,12 @@ def pairs_for(runs):
 
 COHORT_FIELDS = (
     ("cpu_s",), ("peak_rss_mib",), ("idle", "observed_app_callbacks"),
-    *((phase, "observed_callback_rate_hz") for phase in ("scroll", "drawer")),
-    *((phase, family, q) for phase in ("scroll", "drawer")
+    *((phase, "observed_callback_rate_hz") for phase in ACTIVE_PHASES),
+    *((phase, family, q) for phase in ACTIVE_PHASES
       for family in ("ui_work_ms", "app_callback_gap_ms", "presentation_gap_ms",
                      "submission_to_presentation_ms")
       for q in ("median", "p95", "p99")),
-    *((phase, "observed_presentation_rate_hz") for phase in ("scroll", "drawer")),
+    *((phase, "observed_presentation_rate_hz") for phase in ACTIVE_PHASES),
 )
 
 
@@ -895,6 +948,8 @@ def cohorts_for(runs, pairs):
                 **{k: run.get(k) for k in ("arm", "revision", "renderer", "adapter", "os", "arch",
                                          "host_id", "workload", "requested_size", "observers_requested")},
                 "viewport": run["phases"]["scroll"]["viewport_width_height_scale"][0],
+                "phase_durations_s": {name: round(phase["duration_s"], 3)
+                                      for name, phase in run["phases"].items()},
                 "hardware_model": run["display"]["host"].get("hardware_model"),
                 "os_build": run["display"]["host"].get("os_build"),
                 "mode_refresh_hz": run["display"]["display"].get("mode_refresh_hz"),
@@ -1099,10 +1154,15 @@ def markdown(report):
         if not report["cohorts"]:
             lines.extend(["No stock/Motion pair met the workload and environment checks.", ""])
 
+        library_present = any("library" in run["phases"] for run in runs)
+        headings = " | ".join(
+            label + ": Hz · gap ms p50/95/99 · > budget"
+            for label in (["Scroll", "Drawer", "Library"] if library_present else ["Scroll", "Drawer"])
+        )
         lines.extend([
             "## Per-run app timing", "",
-            "| Run · cap · trial | Renderer / viewport | State | CPU s / peak MiB | Idle callbacks | Scroll: Hz · gap ms p50/95/99 · > budget | Drawer: Hz · gap ms p50/95/99 · > budget |",
-            "| --- | --- | --- | ---: | ---: | ---: | ---: |",
+            f"| Run · cap · trial | Renderer / viewport | State | CPU s / peak MiB | Idle callbacks | {headings} |",
+            "| --- | --- | --- | ---: | ---: | ---: | ---: |" + (" ---: |" if library_present else ""),
         ])
         for run in runs:
             phases = run["phases"]
@@ -1123,6 +1183,7 @@ def markdown(report):
                 f"{run['trial'] if run['trial'] is not None else '—'} | {esc(run['renderer'] or 'unknown')} / {viewport} | "
                 f"{run['state']} | {show(run['cpu_s'])} / {show(run['peak_rss_mib'], 1)} | "
                 f"{phases.get('idle', {}).get('observed_app_callbacks', '—')} | {scene_cell('scroll')} | {scene_cell('drawer')} |"
+                + (f" {scene_cell('library')} |" if library_present else "")
             )
 
         if report["cap_sanity"]:
