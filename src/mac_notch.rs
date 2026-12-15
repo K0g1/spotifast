@@ -582,9 +582,6 @@ struct NotchController {
     pending_expand_at: Option<Instant>,
     pending_collapse_at: Option<Instant>,
     collapsing_until: Option<Instant>,
-    /// When set, the card pulses / cross-fades to signal a track change.
-    /// Cleared once the animation finishes.
-    track_flash_until: Option<Instant>,
     pending_seek: Option<(u32, Instant)>,
 }
 
@@ -611,11 +608,23 @@ fn configure_single_line_label(field: &NSTextField) {
     }
 }
 
-fn reset_track_fade(ctrl: &mut NotchController) {
-    ctrl.track_flash_until = None;
-    ctrl.title_field.setAlphaValue(1.0);
-    ctrl.artist_field.setAlphaValue(1.0);
-    ctrl.art_view.setAlphaValue(1.0);
+/// The content is replaced synchronously. Never fade the *new* title out
+/// while waiting for a second phase. AppKit completes the one-way fade even
+/// if the main window is sleeping; there is no delayed opacity callback.
+fn show_track(ctrl: &NotchController, start: f64) {
+    ctrl.title_field.setAlphaValue(start);
+    ctrl.artist_field.setAlphaValue(start);
+    ctrl.art_view.setAlphaValue(start);
+    if start < 1.0 {
+        NSAnimationContext::beginGrouping();
+        let ctx = NSAnimationContext::currentContext();
+        ctx.setDuration(0.16);
+        ctx.setAllowsImplicitAnimation(true);
+        ctrl.title_field.animator().setAlphaValue(1.0);
+        ctrl.artist_field.animator().setAlphaValue(1.0);
+        ctrl.art_view.animator().setAlphaValue(1.0);
+        NSAnimationContext::endGrouping();
+    }
 }
 
 fn update_artwork_path(ctrl: &mut NotchController, art_path: Option<PathBuf>) {
@@ -1086,7 +1095,6 @@ pub fn init() {
         pending_expand_at: None,
         pending_collapse_at: None,
         collapsing_until: None,
-        track_flash_until: None,
         pending_seek: None,
     };
 
@@ -1128,6 +1136,7 @@ fn perform_expand_locked(ctrl: &mut NotchController) {
     if should_expand {
         ctrl.expanded = true;
         ctrl.collapsing_until = None;
+        show_track(ctrl, 1.0);
 
         // Expand window frame immediately without animation
         ctrl.window.setFrame_display(ctrl.expanded_frame, false);
@@ -1189,12 +1198,12 @@ fn reset_hidden_locked(ctrl: &mut NotchController) {
     cancel_hover_timers();
     ctrl.expanded = false;
     complete_collapse_locked(ctrl);
-    reset_track_fade(ctrl);
 }
 
 fn complete_collapse_locked(ctrl: &mut NotchController) {
     ctrl.collapsing_until = None;
     ctrl.card_view.setAlphaValue(0.0);
+    show_track(ctrl, 1.0);
     ctrl.card_view.setFrame(ctrl.collapsed_card_frame);
     ctrl.window.setFrame_display(ctrl.collapsed_frame, false);
 }
@@ -1208,8 +1217,20 @@ fn handle_mouse_entered() {
     };
 
     ctrl.pending_collapse_at = None;
-    ctrl.collapsing_until = None;
+    if ctrl.pending_expand_at.is_some() {
+        return;
+    }
     cancel_hover_timers();
+    if ctrl.collapsing_until.is_some() {
+        // Reverse immediately. Cancelling the collapse then leaving during
+        // a second dwell would strand a full-size, transparent window.
+        perform_expand_locked(ctrl);
+        if !ctrl.expanded {
+            complete_collapse_locked(ctrl);
+        }
+        crate::notch::wake();
+        return;
+    }
 
     let in_foreground = is_in_foreground(ctrl);
     let should_expand = crate::notch::should_schedule_expand(
@@ -1236,6 +1257,10 @@ fn handle_mouse_exited() {
         return;
     };
 
+    if ctrl.collapsing_until.is_some() {
+        // A duplicate exit must not cancel the native completion timer.
+        return;
+    }
     ctrl.pending_expand_at = None; // Cancel pending expand if mouse left before dwell time
     cancel_hover_timers();
     if crate::notch::should_schedule_collapse(ctrl.expanded) {
@@ -1517,7 +1542,7 @@ pub fn sync_state(
         ctrl.pending_expand_at.is_some(),
         ctrl.pending_collapse_at.is_some(),
         ctrl.collapsing_until.is_some(),
-    ) || ctrl.track_flash_until.is_some();
+    );
     if crate::notch::should_reset_hidden(should_show, order, busy) {
         reset_hidden_locked(ctrl);
     }
@@ -1526,66 +1551,17 @@ pub fn sync_state(
         apply_pending_artwork_locked(ctrl, mtm);
     }
 
-    // Fade the new content in once the previous fade has finished.
-    if ctrl
-        .track_flash_until
-        .is_some_and(|due| Instant::now() >= due)
-    {
-        ctrl.track_flash_until = None;
-        NSAnimationContext::beginGrouping();
-        let ctx = NSAnimationContext::currentContext();
-        // 300ms easeInEaseOut: content floats in smoothly
-        ctx.setDuration(0.30);
-        ctx.setAllowsImplicitAnimation(true);
-        unsafe {
-            if let Some(timing_cls) = objc2::runtime::AnyClass::get(c"CAMediaTimingFunction") {
-                let timing_fn: *mut objc2::runtime::AnyObject = objc2::msg_send![
-                    timing_cls,
-                    functionWithName: objc2_foundation::ns_string!("easeInEaseOut")
-                ];
-                if !timing_fn.is_null() {
-                    let ctx_ref = &*NSAnimationContext::currentContext();
-                    let () = objc2::msg_send![
-                        ctx_ref,
-                        setTimingFunction: timing_fn
-                    ];
-                }
-            }
-        }
-        ctrl.title_field.animator().setAlphaValue(1.0);
-        ctrl.artist_field.animator().setAlphaValue(1.0);
-        ctrl.art_view.animator().setAlphaValue(1.0);
-        NSAnimationContext::endGrouping();
-    }
-
     // Update track metadata
     let track_changed = crate::notch::is_track_metadata_different(ctrl.track.as_ref(), track);
     if track_changed {
         ctrl.pending_seek = None;
-        let should_animate = crate::notch::should_animate_track_transition(
-            ctrl.expanded,
+        let start = crate::notch::incoming_track_alpha(
+            should_show && ctrl.expanded,
+            objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion(),
             ctrl.track.as_ref(),
             track,
-        ) && !objc2_app_kit::NSWorkspace::sharedWorkspace()
-            .accessibilityDisplayShouldReduceMotion();
+        );
         ctrl.track = track.cloned();
-
-        if should_animate {
-            // Phase 1: fade old content out over 200ms for a smooth, unhurried exit
-            NSAnimationContext::beginGrouping();
-            let ctx = NSAnimationContext::currentContext();
-            ctx.setDuration(0.20);
-            ctx.setAllowsImplicitAnimation(true);
-            ctrl.title_field.animator().setAlphaValue(0.0);
-            ctrl.artist_field.animator().setAlphaValue(0.0);
-            ctrl.art_view.animator().setAlphaValue(0.0);
-            NSAnimationContext::endGrouping();
-
-            // Phase 3 fires at 220ms (200ms fade-out + 20ms swap buffer)
-            ctrl.track_flash_until = Some(Instant::now() + std::time::Duration::from_millis(220));
-        } else {
-            reset_track_fade(ctrl);
-        }
 
         if let Some(t) = track {
             let title = if t.title.trim().is_empty() {
@@ -1641,6 +1617,7 @@ pub fn sync_state(
             ctrl.art_view.setImage(None);
             ctrl.current_art_path = None;
         }
+        show_track(ctrl, start);
         ctrl.canvas_view.setNeedsDisplay(true);
     } else if let (Some(cached), Some(latest)) = (ctrl.track.as_mut(), track) {
         let changes = crate::notch::detect_incremental_changes(cached, latest);
@@ -1720,7 +1697,6 @@ pub fn sync_state(
             ctrl.pending_expand_at,
             ctrl.pending_collapse_at,
             ctrl.collapsing_until,
-            ctrl.track_flash_until,
         ],
     )
 }

@@ -144,7 +144,7 @@ pub fn is_track_metadata_different(
     }
 }
 
-/// Pure helper to determine whether changing tracks warrants a crossfade transition animation.
+/// Whether changing tracks warrants a transition.
 /// Transitions are only animated when the notch widget is currently expanded and visible.
 pub fn should_animate_track_transition(
     is_expanded: bool,
@@ -155,6 +155,22 @@ pub fn should_animate_track_transition(
         && cached.is_some()
         && incoming.is_some()
         && is_track_metadata_different(cached, incoming)
+}
+
+/// New metadata stays legible throughout, including rapid track skips.
+/// An initial track, a hidden/collapsed card and Reduce Motion are instant.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn incoming_track_alpha(
+    visible_and_expanded: bool,
+    reduced_motion: bool,
+    cached: Option<&NotchTrackInfo>,
+    incoming: Option<&NotchTrackInfo>,
+) -> f64 {
+    if !reduced_motion && should_animate_track_transition(visible_and_expanded, cached, incoming) {
+        0.6
+    } else {
+        1.0
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -303,7 +319,7 @@ pub fn sync_state(
 pub(crate) fn next_update(
     now: std::time::Instant,
     progress: bool,
-    deadlines: [Option<std::time::Instant>; 4],
+    deadlines: [Option<std::time::Instant>; 3],
 ) -> Option<std::time::Duration> {
     deadlines
         .into_iter()
@@ -326,14 +342,34 @@ mod tests {
     fn notch_sleeps_between_native_events_and_progress_ticks() {
         let now = std::time::Instant::now();
         let ms = std::time::Duration::from_millis;
-        assert_eq!(next_update(now, false, [None; 4]), None);
-        assert_eq!(next_update(now, true, [None; 4]), Some(ms(100)));
-        let mut deadlines = [None, Some(now + ms(400)), None, Some(now + ms(220))];
-        assert_eq!(next_update(now, false, deadlines), Some(ms(220)));
+        assert_eq!(next_update(now, false, [None; 3]), None);
+        assert_eq!(next_update(now, true, [None; 3]), Some(ms(100)));
+        let mut deadlines = [None, Some(now + ms(400)), Some(now + ms(200))];
+        assert_eq!(next_update(now, false, deadlines), Some(ms(200)));
         assert_eq!(next_update(now, true, deadlines), Some(ms(100)));
         deadlines[0] = Some(now + ms(60));
         assert_eq!(next_update(now, true, deadlines), Some(ms(60)));
         assert_eq!(next_update(now + ms(61), false, deadlines), Some(ms(0)));
+    }
+
+    #[test]
+    fn metadata_remains_legible_across_skips_collapse_and_hide() {
+        let first = NotchTrackInfo::default();
+        let next = NotchTrackInfo {
+            title: "Next".into(),
+            ..first.clone()
+        };
+        let initial =
+            |visible, reduced| incoming_track_alpha(visible, reduced, Some(&first), Some(&next));
+        assert!((0.5..1.0).contains(&initial(true, false)));
+        assert_eq!(initial(false, false), 1.0);
+        assert_eq!(initial(true, true), 1.0);
+        assert_eq!(incoming_track_alpha(true, false, None, Some(&next)), 1.0);
+        assert_eq!(incoming_track_alpha(true, false, Some(&next), None), 1.0);
+        assert_eq!(
+            incoming_track_alpha(true, false, Some(&next), Some(&next)),
+            1.0
+        );
     }
 
     #[test]
@@ -585,7 +621,7 @@ mod tests {
         assert!(!is_track_metadata_different(None, None));
         assert!(!should_animate_track_transition(true, None, None));
 
-        // None to Some (initial track load) or Some to None (stop) differs, but does not crossfade animate
+        // None to Some (initial track load) or Some to None (stop) differs without animating
         assert!(is_track_metadata_different(None, Some(&t1)));
         assert!(!should_animate_track_transition(true, None, Some(&t1)));
         assert!(is_track_metadata_different(Some(&t1), None));
