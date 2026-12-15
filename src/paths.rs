@@ -8,13 +8,17 @@
 
 use std::path::{Path, PathBuf};
 
+/// The fork must never open a stock window profile or use its command socket.
+/// Keep this distinct from the executable name (which the updater probes).
+pub const PROFILE: &str = "spotifast-motion";
+
 /// Where Spotifast's folders are: the per-user folders, or a portable copy's
 /// own. A new portable folder copies the per-user settings and state, except
 /// the single-instance files a running installed copy holds locked and the
 /// logs of its runs.
 const FOLDERS: fastframe_dirs::App = fastframe_dirs::App {
     not_copied: &["instance", "spotifast.log", "spotifast.1.log", "panic.log"],
-    ..fastframe_dirs::App::new("spotifast", "me", "paolino", "spotifast")
+    ..fastframe_dirs::App::new(PROFILE, "io.github", "K0g1", PROFILE)
 };
 
 #[derive(Clone, Debug)]
@@ -125,9 +129,9 @@ impl AppDirs {
     fn fallback() -> Self {
         let fallback = std::env::current_dir().unwrap_or_default();
         Self {
-            config: fallback.join("spotifast-config"),
-            state: fallback.join("spotifast-state"),
-            cache: fallback.join("spotifast-cache"),
+            config: fallback.join("spotifast-motion-config"),
+            state: fallback.join("spotifast-motion-state"),
+            cache: fallback.join("spotifast-motion-cache"),
         }
     }
 
@@ -301,7 +305,7 @@ fn account_file_name(account_id: &str) -> String {
 /// What eframe remembers about the main window, in the folder it picks
 /// itself, which on Windows is `%APPDATA%\spotifast\data`.
 pub fn installed_window_file() -> Option<PathBuf> {
-    eframe::storage_dir("spotifast").map(|dir| dir.join("app.ron"))
+    eframe::storage_dir(PROFILE).map(|dir| dir.join("app.ron"))
 }
 
 /// Gives a portable copy that has no window file yet a copy of `from`, so
@@ -463,14 +467,25 @@ mod tests {
         );
     }
 
-    /// Installed copies, and every copy on Linux and macOS, keep the folders
-    /// they always had.
+    /// Comparing names is enough: this test never opens either profile.
     #[test]
-    fn the_per_user_folders_are_the_ones_spotifast_always_used() {
-        let Some(project) = directories::ProjectDirs::from("me", "paolino", "spotifast") else {
+    fn the_fork_does_not_share_the_stock_profile_or_window_geometry() {
+        assert_eq!(PROFILE, "spotifast-motion");
+        let Some(project) = directories::ProjectDirs::from("io.github", "K0g1", PROFILE) else {
             return;
         };
         let dirs = AppDirs::installed();
+        if let Some(stock) = directories::ProjectDirs::from("me", "paolino", "spotifast") {
+            assert_ne!(dirs.config, stock.config_dir());
+            assert_ne!(
+                dirs.state,
+                stock.state_dir().unwrap_or(stock.data_local_dir())
+            );
+            assert_ne!(dirs.cache, stock.cache_dir());
+        }
+        if let Some(stock) = eframe::storage_dir("spotifast") {
+            assert_ne!(installed_window_file(), Some(stock.join("app.ron")));
+        }
         assert_eq!(dirs.config, project.config_dir());
         assert_eq!(
             dirs.state,

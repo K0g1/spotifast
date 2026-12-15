@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build Spotifast.app from a GUI binary, on a macOS machine.
+# Build Spotifast Motion.app from a GUI binary, on a macOS machine.
 #
 #   packaging/macos/bundle.sh <binary> <output.app> <version>
 #
@@ -15,13 +15,21 @@ app="$2"
 version="$3"
 here="$(cd "$(dirname "$0")" && pwd)"
 
-rm -rf "$app"
+# A packaging mistake must not remove a user's installed app or another directory.
+if [[ "$app" != *.app || -e "$app" || -L "$app" ]]; then
+    echo "Expected a new .app path, not an existing location: $app" >&2
+    exit 1
+fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
 executable=Spotifast
-identifier=rocks.spotifast.Spotifast
+identifier=io.github.K0g1.SpotifastMotion
 cp "$binary" "$app/Contents/MacOS/$executable"
 chmod 755 "$app/Contents/MacOS/$executable"
+cp "$here/../../LICENSE" "$app/Contents/Resources/LICENSE"
+if [[ -n "${MOTION_NOTICES:-}" ]]; then
+    cp "$MOTION_NOTICES" "$app/Contents/Resources/Third Party Notices.txt"
+fi
 # The build number has to be numbers: a release candidate's -rc1 comes off.
 build="${version%%-*}"
 sed -e "s/__VERSION__/$version/g" -e "s/__BUILD__/$build/g" \
@@ -32,7 +40,9 @@ sed -e "s/__VERSION__/$version/g" -e "s/__BUILD__/$build/g" \
 mkdir -p "$app/Contents/Library/LaunchAgents"
 cp "$here/autostart.plist" "$app/Contents/Library/LaunchAgents/$identifier.autostart.plist"
 
-iconset="$(mktemp -d)/spotifast.iconset"
+icon_root="$(mktemp -d)"
+trap 'rm -rf "$icon_root"' EXIT
+iconset="$icon_root/spotifast.iconset"
 mkdir -p "$iconset"
 # iconutil reads only these base sizes, each with an optional @2x. It ignores
 # an icon_64x64 without saying so, so generating one is two wasted sips calls.

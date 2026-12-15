@@ -19,7 +19,8 @@ use sha2::{Digest, Sha256};
 
 use crate::{auth::StoredToken, paths::AppDirs};
 
-const SERVICE: &str = "rocks.spotifast.Spotifast";
+// A separate Keychain service keeps the fork from reading or revoking stock grants.
+const SERVICE: &str = "io.github.K0g1.SpotifastMotion";
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
