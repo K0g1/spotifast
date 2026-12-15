@@ -32,6 +32,9 @@ cleanup() {
 trap cleanup EXIT
 mkdir "$work/image" "$work/mount"
 export MACOSX_DEPLOYMENT_TARGET=11.0
+# Fastframe can catch an early Metal setup panic and retry in OpenGL only
+# if panic unwinding is enabled. Keep this scoped to Motion distribution.
+export CARGO_PROFILE_RELEASE_PANIC=unwind
 cargo fetch --locked --target aarch64-apple-darwin
 cargo build --locked --target aarch64-apple-darwin --release --bin spotifast
 cargo metadata --locked --offline --filter-platform aarch64-apple-darwin --format-version 1 > "$work/metadata.json"
