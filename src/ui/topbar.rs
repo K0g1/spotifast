@@ -265,24 +265,26 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // A short split viewport can be physically smaller than the app's
     // minimum at an enlarged zoom. Keep its second row in one place even
     // during a panel slide, instead of pushing page content down mid-slide.
-    let stacked =
-        content_rect.width() < crate::window::MAIN_MIN_SIZE[0] && app.settings.sidebar_visible;
+    let stacked = content_rect.width() < crate::window::MAIN_MIN_SIZE[0];
     // During a slide the caption buttons can span the page and the
     // right panel. Leave room for the part still over the page.
     let mut footprint = fastframe_titlebar::footprint(ui.ctx(), theme::CUSTOM_TOP_BAR_HEIGHT);
     let beside = (content_rect.right() - ui.max_rect().right()).max(0.0);
     footprint.right = (footprint.right - beside).max(0.0);
     let mut window_controls = super::controls_reservation(footprint, false, false, width);
-    let library_fraction = if app.settings.sidebar_visible {
-        1.0
-    } else {
-        0.0
-    };
+    let library_fraction = super::sidebar::visible_fraction(ui.ctx(), app.settings.sidebar_visible);
     let library_controls = library_controls_width(library_fraction);
-    if library_controls > 0.0 {
-        window_controls.topbar_top = window_controls
-            .topbar_top
-            .max(super::linux_left_controls_inset(ui.ctx()));
+    let padding = super::widgets::PAGE_PADDING.min(width / 8.0);
+    if cfg!(target_os = "linux") && footprint.left > 0.0 {
+        // Reserve vertically only as the moving edge approaches the native
+        // controls, easing into it while the two still have room apart.
+        let left = (ui.max_rect().left() - content_rect.left()).max(0.0) + padding;
+        let inset = egui::remap_clamp(
+            left,
+            footprint.left..=footprint.left + 24.0,
+            footprint.height..=0.0,
+        );
+        window_controls.topbar_top = window_controls.topbar_top.max(inset);
     }
     // Where the titlebar used to be: the bar grows upwards into that space and
     // its empty parts drag the window.
@@ -305,7 +307,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         0.0
     };
     ui.add_space(window_controls.topbar_top + top_padding);
-    let padding = super::widgets::PAGE_PADDING.min(width / 8.0);
     // At very high zoom a tiled page can be narrower than three buttons.
     // Keep history available in the same menu that holds the other tools.
     let nav_in_menu = width - 2.0 * padding - window_controls.topbar_width - library_controls
