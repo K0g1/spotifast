@@ -107,6 +107,26 @@ fn native_soloist_audio() {
     build.cpp(true).std("c++17").file(source);
     if target == "macos" {
         build.flag("-fobjc-arc");
+        // The Soloist tap uses @available(macOS 14.2, *) to keep older
+        // systems on the normal playback path. That check needs a Clang
+        // builtin, but rustc links with -nodefaultlibs. Use the matching
+        // compiler-rt archive, not a hard-coded Xcode version or SDK.
+        let query = build
+            .get_compiler()
+            .to_command()
+            .arg("-print-resource-dir")
+            .output()
+            .expect("query macOS Clang resource directory");
+        assert!(query.status.success(), "macOS Clang resource query failed");
+        let resource_dir = String::from_utf8(query.stdout).expect("Clang resource directory path");
+        let runtime =
+            std::path::Path::new(resource_dir.trim()).join("lib/darwin/libclang_rt.osx.a");
+        assert!(
+            runtime.is_file(),
+            "missing compiler-rt: {}",
+            runtime.display()
+        );
+        println!("cargo:rustc-link-arg={}", runtime.display());
         for framework in ["Foundation", "CoreAudio", "AudioToolbox"] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
