@@ -636,8 +636,9 @@ pub(super) fn show_beside(
                     // The still cover hides the grid behind it. While the
                     // cover is fading, use the shell's unfaded painter under
                     // the art face so text and covers don't ghost through.
+                    let backing = palette.window.to_opaque().blend(palette.panel);
                     ui.painter()
-                        .rect_filled(rect, CornerRadius::same(8), palette.panel);
+                        .rect_filled(rect, CornerRadius::same(8), backing);
                 }
             }
             paint_expanded_art(app, &mut body, rect);

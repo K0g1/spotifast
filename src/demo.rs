@@ -2230,7 +2230,8 @@ mod tests {
             .iter()
             .filter(|shape| match &shape.shape {
                 egui::Shape::Rect(painted) => {
-                    painted.fill == app.palette.panel
+                    painted.fill.a() == 255
+                        && painted.fill == app.palette.window.to_opaque().blend(app.palette.panel)
                         && painted.corner_radius == egui::CornerRadius::same(8)
                         && painted.rect.width() > 200.0
                         && painted.rect.top() > 250.0
