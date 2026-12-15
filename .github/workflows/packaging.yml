@@ -50,6 +50,7 @@ permissions:
 
 jobs:
   packaging:
+    if: github.repository == 'crmne/spotifast'
     permissions:
       contents: write
     # v0.14.1 publishes the hosted repositories (apt, dnf and pacman in
@@ -64,6 +65,7 @@ jobs:
     secrets: inherit
 
   homebrew:
+    if: github.repository == 'crmne/spotifast'
     name: Homebrew install (macOS)
     needs: packaging
     runs-on: macos-latest
@@ -97,6 +99,7 @@ jobs:
   # carries no libraries of its own, so the runner supplies them as a
   # desktop would. Runners have no FUSE: it unpacks itself to run.
   appimage:
+    if: github.repository == 'crmne/spotifast'
     name: AppImage (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
@@ -161,6 +164,7 @@ jobs:
           (cd published && sha256sum --check --strict appimage-checksums.txt)
 
   installation:
+    if: github.repository == 'crmne/spotifast'
     name: Install (${{ matrix.os }}, ${{ matrix.image }})
     needs: packaging
     runs-on: ${{ matrix.os }}

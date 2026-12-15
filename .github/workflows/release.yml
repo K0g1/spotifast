@@ -12,6 +12,7 @@ env:
 
 jobs:
   build:
+    if: github.repository == 'crmne/spotifast'
     name: build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     env:
@@ -172,6 +173,7 @@ jobs:
           if-no-files-found: error
 
   windows:
+    if: github.repository == 'crmne/spotifast'
     name: windows (${{ matrix.target }})
     needs: build
     # x64 for both targets: Azure Artifact Signing doesn't run on Arm
@@ -275,6 +277,7 @@ jobs:
           if-no-files-found: error
 
   macos:
+    if: github.repository == 'crmne/spotifast'
     name: macOS universal app
     runs-on: macos-latest
     env:
@@ -335,6 +338,7 @@ jobs:
   # sandbox packaging/flatpak describes, so nothing compiles twice. Flathub
   # builds from source on its own machines, from the manifest beside it.
   flatpak:
+    if: github.repository == 'crmne/spotifast'
     name: Flatpak bundle
     needs: build
     runs-on: ubuntu-latest
@@ -368,7 +372,7 @@ jobs:
     # The bundle is welcome but not required: a Flatpak failure must not
     # hold the release.
     needs: [build, windows, macos, flatpak]
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.windows.result == 'success' && needs.macos.result == 'success' }}
+    if: github.repository == 'crmne/spotifast' && (!cancelled() && needs.build.result == 'success' && needs.windows.result == 'success' && needs.macos.result == 'success')
     runs-on: ubuntu-latest
     # Publishing waits for the maintainer's approval, and only this job can
     # read the release signing key (v* tags only).
@@ -421,7 +425,7 @@ jobs:
   # docs/_config.yml names this version (release step 1), so deploy it now
   # that every file it links is published. Stable releases only.
   docs:
-    if: ${{ !cancelled() && needs.publish.result == 'success' && !contains(github.ref_name, '-') }}
+    if: github.repository == 'crmne/spotifast' && (!cancelled() && needs.publish.result == 'success' && !contains(github.ref_name, '-'))
     needs: publish
     permissions:
       contents: read
@@ -431,7 +435,7 @@ jobs:
 
   packaging:
     # The optional Flatpak job may fail without blocking native packages.
-    if: ${{ !cancelled() && needs.publish.result == 'success' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
+    if: github.repository == 'crmne/spotifast' && (!cancelled() && needs.publish.result == 'success' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-'))
     needs: publish
     uses: ./.github/workflows/packaging.yml
     with:

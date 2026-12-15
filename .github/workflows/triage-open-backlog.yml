@@ -27,6 +27,7 @@ concurrency:
 
 jobs:
   discover:
+    if: github.repository == 'crmne/spotifast'
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.reports.outputs.matrix }}
@@ -55,7 +56,7 @@ jobs:
 
   assess:
     needs: discover
-    if: needs.discover.outputs.has_reports == 'true'
+    if: github.repository == 'crmne/spotifast' && (needs.discover.outputs.has_reports == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:

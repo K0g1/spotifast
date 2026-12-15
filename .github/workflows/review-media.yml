@@ -16,6 +16,7 @@ concurrency:
 
 jobs:
   screenshots:
+    if: github.repository == 'crmne/spotifast'
     name: screenshots
     runs-on: ubuntu-latest
     timeout-minutes: 5

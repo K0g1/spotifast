@@ -1,0 +1,78 @@
+#!/bin/bash
+# Build, package and read back the Apple Silicon fork. Never publishes anything.
+# Run from a clean checkout: bash packaging/macos/motion.sh [new-output-folder]
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+cd "$here/../.."
+if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
+    echo "Build on an Apple Silicon Mac with Xcode Command Line Tools." >&2
+    exit 1
+fi
+destination="${1:-dist/motion}"
+if [[ -e "$destination" || -L "$destination" ]]; then
+    echo "Choose an unused output path: $destination" >&2
+    exit 1
+fi
+target="${CARGO_TARGET_DIR:-target}"
+version="$(sed -nE 's/^version = "([0-9]+[.][0-9]+[.][0-9]+)"$/\1/p' Cargo.toml | head -1)"
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+if [[ "${GITHUB_REF_TYPE:-}" = tag && "${GITHUB_REF_NAME:-}" != "v$version" ]]; then
+    echo "Cargo.toml and the release tag disagree" >&2
+    exit 1
+fi
+name="spotifast-motion-v$version-macos-arm64.dmg"
+work="$(mktemp -d)"
+mounted=no
+cleanup() {
+    if [[ "$mounted" = yes ]]; then
+        hdiutil detach "$work/mount" -quiet || return
+    fi
+    rm -rf "$work"
+}
+trap cleanup EXIT
+mkdir "$work/image" "$work/mount"
+export MACOSX_DEPLOYMENT_TARGET=11.0
+cargo fetch --locked --target aarch64-apple-darwin
+cargo build --locked --target aarch64-apple-darwin --release --bin spotifast
+cargo metadata --locked --offline --filter-platform aarch64-apple-darwin --format-version 1 > "$work/metadata.json"
+python3 "$here/notices.py" "$work/metadata.json" "$work/image/Legal"
+export MOTION_NOTICES="$work/image/Legal/Third Party Notices.txt"
+bash "$here/bundle.sh" "$target/aarch64-apple-darwin/release/spotifast" "$work/image/Spotifast Motion.app" "$version"
+ln -s /Applications "$work/image/Applications"
+hdiutil create -quiet -volname "Spotifast Motion" -srcfolder "$work/image" \
+    -fs HFS+ -format UDZO -imagekey zlib-level=9 "$work/$name"
+hdiutil verify "$work/$name"
+hdiutil attach "$work/$name" -readonly -nobrowse -noautoopen -mountpoint "$work/mount"
+mounted=yes
+app="$work/mount/Spotifast Motion.app"
+plist="$app/Contents/Info.plist"
+bin="$app/Contents/MacOS/Spotifast"
+id=io.github.K0g1.SpotifastMotion
+codesign --verify --deep --strict --verbose=2 "$app"
+plutil -lint "$plist" "$app/Contents/Library/LaunchAgents/$id.autostart.plist"
+[[ "$(plutil -extract CFBundleIdentifier raw "$plist")" = "$id" ]]
+[[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" = "$version" ]]
+[[ "$(plutil -extract CFBundleExecutable raw "$plist")" = Spotifast ]]
+[[ "$(lipo -archs "$bin")" = arm64 ]]
+[[ "$(readlink "$work/mount/Applications")" = /Applications ]]
+[[ -s "$app/Contents/Resources/LICENSE" && -s "$app/Contents/Resources/Third Party Notices.txt" ]]
+[[ -s "$work/mount/Legal/Third Party Source.tar.gz" ]]
+[[ "$("$bin" --version)" = "spotifast-motion $version" ]]
+if "$bin" --help | grep -- '--demo'; then
+    echo "A demo build cannot be released" >&2
+    exit 1
+fi
+if otool -L "$bin" | tail -n +2 | grep -vE '^[[:space:]]+(/System/Library/|/usr/lib/)'; then
+    echo "The binary links a non-system library" >&2
+    exit 1
+fi
+hdiutil detach "$work/mount" -quiet
+mounted=no
+mkdir -p "$destination"
+mv "$work/$name" "$destination/"
+(
+    cd "$destination"
+    shasum -a 256 "$name" > checksums.txt
+    shasum -a 256 --check checksums.txt
+)
+echo "Verified $destination/$name. Sign checksums.txt offline before publishing."

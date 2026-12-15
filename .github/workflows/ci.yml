@@ -23,6 +23,7 @@ jobs:
   # request instead of the tree, and a pull request adds no setting without
   # the maintainer's approval. See CONTRIBUTING.md.
   policy:
+    if: github.repository == 'crmne/spotifast'
     name: policy
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -62,6 +63,7 @@ jobs:
   # required check, so a skipped one never blocks a merge. After adding the
   # all-platforms label to a pull request, re-run all its jobs.
   scope:
+    if: github.repository == 'crmne/spotifast'
     name: scope
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -85,7 +87,7 @@ jobs:
   quality:
     name: quality
     needs: scope
-    if: needs.scope.outputs.code == 'true'
+    if: github.repository == 'crmne/spotifast' && (needs.scope.outputs.code == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -125,6 +127,7 @@ jobs:
         run: mbx doc --locked --all-features --no-deps
 
   test:
+    if: github.repository == 'crmne/spotifast'
     name: test (${{ matrix.os }})
     needs: scope
     runs-on: ${{ matrix.os }}
@@ -268,7 +271,7 @@ jobs:
   nix:
     name: Nix package
     needs: scope
-    if: needs.scope.outputs.code == 'true'
+    if: github.repository == 'crmne/spotifast' && (needs.scope.outputs.code == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -307,7 +310,7 @@ jobs:
     timeout-minutes: 15
     # Pull requests and the merge queue check that the docs build; the Docs
     # workflow builds and deploys them from main.
-    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    if: github.repository == 'crmne/spotifast' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
     steps:
       - uses: actions/checkout@v7
         with:

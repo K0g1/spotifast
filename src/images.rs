@@ -514,6 +514,14 @@ impl Inner {
                 // Read before asking: a discard while the request is out may
                 // be of the same bad bytes this response brings.
                 let discarded = self.discarded(url);
+                // Headless tests and the offline performance lab use only
+                // pre-seeded artwork. A missing fixture must not contact a CDN.
+                #[cfg(any(test, feature = "demo"))]
+                if url.starts_with("https://picsum.photos/seed/spotifast")
+                    && (cfg!(test) || std::env::var_os("MOTION_LOCAL_ART").is_some())
+                {
+                    return Err("missing offline demo artwork".into());
+                }
                 let mut response = self
                     .http
                     .client()?

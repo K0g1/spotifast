@@ -10,7 +10,7 @@ permissions:
 jobs:
   build:
     name: Preview (${{ matrix.os }})
-    if: github.ref == 'refs/heads/main'
+    if: github.repository == 'crmne/spotifast' && (github.ref == 'refs/heads/main')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:

@@ -32,4 +32,5 @@ jobs:
   # build runs with JEKYLL_ENV=production, so a local `jekyll serve` does
   # not report visits.
   docs:
+    if: github.repository == 'crmne/spotifast'
     uses: crmne/jekyll-vitepress-theme/.github/workflows/publish-docs.yml@v1
