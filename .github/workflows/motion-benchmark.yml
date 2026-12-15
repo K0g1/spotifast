@@ -14,6 +14,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  linux-offline-suite:
+    if: github.repository == 'K0g1/spotifast' && github.ref == 'refs/heads/benchmark/0.18.1-native'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: lab
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 7e13080b981409ace88acc4116602f823eab9222
+          path: motion
+          persist-credentials: false
+      - name: Install native test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libasound2-dev libpipewire-0.3-dev \
+            libxkbcommon-dev libwayland-dev libgl1-mesa-dev cmake libclang-dev dbus-daemon \
+            dbus xvfb xauth
+      - name: Verify all targets, private IPC, and an isolated X11 window
+        working-directory: motion
+        run: bash ../lab/packaging/macos/benchmark/test-linux.sh
+
   paired-trials:
     if: github.repository == 'K0g1/spotifast' && github.ref == 'refs/heads/benchmark/0.18.1-native'
     runs-on: xcode-27

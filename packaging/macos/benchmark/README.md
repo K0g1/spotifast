@@ -6,7 +6,7 @@ workflow does **not** contain the workload or observers.
 
 ## Reproduce on a hosted Apple Silicon VM
 
-The dedicated benchmark branch runs a single read-only job. It checks out
+The dedicated benchmark branch runs two read-only jobs. The native job checks out
 this harness, stock Spotifast **v0.18.0** at
 `fbda30df6d7420b8bb07d1541c69455cc2005bdd`, and the pinned Motion
 candidate. See [trials.py](trials.py) for the exact commit IDs,
@@ -84,3 +84,14 @@ exit. Peak RSS is not GPU memory or the macOS memory-pressure reading.
   including the renderer change. They cannot isolate the effect of a code
   optimization. Do not combine software Linux pilot data with Mac results.
   A virtual display cannot establish physical ProMotion timing.
+
+
+## Independent Linux regression check
+
+The parallel Ubuntu job checks out the same pinned Motion revision. It
+prefetches the locked dependencies, then runs the full Linux test suite
+offline with a fresh home and private runtime directory. The job checks all
+seven private D-Bus and single-instance cases by name, and runs the normally
+ignored unmapped-window test against Xvfb. It does not run manual tests that
+need external services, real devices, accounts or secrets. This job tests
+functionality, not Mac frame performance.
