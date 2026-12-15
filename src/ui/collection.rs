@@ -56,8 +56,15 @@ pub(super) struct HeroImages<'a> {
 const HERO_ART: f32 = 212.0;
 const COMPACT_ART: f32 = 160.0;
 
+fn hero_gap(width: f32) -> f32 {
+    egui::remap_clamp(width, 240.0..=410.0, 12.0..=24.0)
+}
+
 fn hero_size(width: f32) -> f32 {
-    egui::remap_clamp(width, 560.0..=880.0, COMPACT_ART..=HERO_ART)
+    let original = egui::remap_clamp(width, 560.0..=880.0, COMPACT_ART..=HERO_ART);
+    // Preserve readable title and byline space in a tiled window where
+    // both panels still show. The cover remains full-size on ordinary pages.
+    original.min((width - hero_gap(width) - 138.0).max(width.clamp(0.0, 72.0)))
 }
 
 /// The artwork widths a page header asks for on this display: its own
@@ -110,9 +117,10 @@ pub(super) fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
         .thumbnail
         .and_then(|uri| app.softened_covers.texture(ui.ctx(), &art, uri));
     ui.add_space(12.0);
-    let cover_size = hero_size(ui.available_width());
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 24.0;
+    let width = ui.available_width();
+    let cover_size = hero_size(width);
+    let stack = width < 180.0;
+    let cover = |app: &mut App, ui: &mut egui::Ui| {
         // Clicking the cover shows it enlarged (#586).
         let enlarged = hero.images.enlarged.filter(|_| !hero.liked);
         let (rect, response) = ui.allocate_exact_size(
@@ -151,7 +159,11 @@ pub(super) fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
                 widgets::CoverSources {
                     requested: hero.images.image,
                     // Keep just the two existing texture sizes during a slide.
-                    copy_extent: (cover_size > COMPACT_ART).then_some(HERO_ART),
+                    copy_extent: Some(if cover_size > COMPACT_ART {
+                        HERO_ART
+                    } else {
+                        COMPACT_ART
+                    }),
                     previous: hero.images.previous,
                     softened: softened.as_ref(),
                     thumbnail: hero.images.thumbnail,
@@ -163,36 +175,60 @@ pub(super) fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
                 Some(app.backend.art()),
             );
         }
+    };
+    let details = |app: &mut App, ui: &mut egui::Ui| {
         ui.vertical(|ui| {
             let width = ui.available_width();
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 6.0;
             ui.add_space(cover_size * 0.08);
             theme::text(ui, hero.kind.as_ref(), theme::medium(12.5), palette.text);
-            // A few native sizes keep glyphs crisp without filling the atlas
-            // with a different font for every fractional width.
-            let cap = egui::remap_clamp(cover_size, COMPACT_ART..=HERO_ART, 40.0..=56.0);
-            let size = [56.0, 52.0, 48.0, 44.0, 40.0, 34.0, 28.0]
-                .into_iter()
-                .find(|&size| {
-                    size <= cap
-                        && ui
-                            .painter()
-                            .layout_no_wrap(hero.title.to_string(), theme::bold(size), palette.text)
-                            .size()
-                            .x
-                            <= width
-                })
-                .unwrap_or(22.0);
-            theme::text(ui, hero.title, theme::bold(size), palette.text);
+            let title = if stack {
+                let galley = crate::bidi::layout(
+                    ui.painter(),
+                    hero.title,
+                    theme::bold(22.0),
+                    palette.text,
+                    width,
+                    2,
+                    Some(crate::bidi::ELLIPSIS),
+                );
+                ui.add(egui::Label::new(galley).selectable(false))
+            } else {
+                // A few native sizes keep glyphs crisp without filling the atlas
+                // with a different font for every fractional width.
+                let cap = egui::remap_clamp(cover_size, COMPACT_ART..=HERO_ART, 40.0..=56.0);
+                let size = [56.0, 52.0, 48.0, 44.0, 40.0, 34.0, 28.0]
+                    .into_iter()
+                    .find(|&size| {
+                        size <= cap
+                            && ui
+                                .painter()
+                                .layout_no_wrap(
+                                    hero.title.to_string(),
+                                    theme::bold(size),
+                                    palette.text,
+                                )
+                                .size()
+                                .x
+                                <= width
+                    })
+                    .unwrap_or(22.0);
+                theme::text(ui, hero.title, theme::bold(size), palette.text)
+            };
+            if width < 180.0 {
+                title.on_hover_text(hero.title);
+            }
             if let Some(description) = &hero.description
                 && !description.is_empty()
             {
                 hero_description(app, ui, &palette, description);
             }
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                if let Some(avatar) = &hero.avatar {
+            let compact = width < 170.0;
+            let mut byline = |ui: &mut egui::Ui, index, text: &str, page: &Option<Page>| {
+                if index == 0
+                    && let Some(avatar) = &hero.avatar
+                {
                     let size = 18.0;
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
                     let url = match avatar {
@@ -208,31 +244,54 @@ pub(super) fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
                         Icon::User,
                         Some(&art),
                     );
+                } else if index != 0 && !compact {
+                    theme::text(ui, "•", theme::regular(13.5), palette.secondary);
                 }
-                for (index, (text, page)) in hero.byline.iter().enumerate() {
-                    if index > 0 {
-                        theme::text(ui, "•", theme::regular(13.5), palette.secondary);
-                    }
-                    let response = match page {
-                        Some(page) => {
-                            let response =
-                                theme::link(ui, text, theme::semibold(13.5), palette.text);
-                            if response.clicked() {
-                                app.actions.push(Action::Open(page.clone()));
-                            }
-                            response
+                let response = match page {
+                    Some(page) => {
+                        let response = theme::link(ui, text, theme::semibold(13.5), palette.text);
+                        if response.clicked() {
+                            app.actions.push(Action::Open(page.clone()));
                         }
-                        None => theme::text(ui, text, theme::regular(13.5), palette.secondary),
-                    };
-                    if let Some((at, tooltip)) = &hero.byline_tooltip
-                        && *at == index
-                    {
-                        response.on_hover_text(tooltip);
+                        response
                     }
+                    None => theme::text(ui, text, theme::regular(13.5), palette.secondary),
+                };
+                if let Some((at, tooltip)) = &hero.byline_tooltip
+                    && *at == index
+                {
+                    response.on_hover_text(tooltip);
                 }
-            });
+            };
+            // A separator is useful between items on a line. It is clutter
+            // when its text wraps away from it in a narrow split.
+            if compact {
+                for (index, (text, page)) in hero.byline.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        byline(ui, index, text, page);
+                    });
+                }
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for (index, (text, page)) in hero.byline.iter().enumerate() {
+                        byline(ui, index, text, page);
+                    }
+                });
+            }
         });
-    });
+    };
+    if stack {
+        cover(app, ui);
+        details(app, ui);
+    } else {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = hero_gap(width);
+            cover(app, ui);
+            details(app, ui);
+        });
+    }
     ui.add_space(20.0);
 }
 
@@ -4010,6 +4069,19 @@ mod tests {
             other_adders(Some("spotify"), &people, "kasia"),
             vec!["kasia", "sam"]
         );
+    }
+
+    #[test]
+    fn narrow_collection_headers_leave_room_for_titles_and_metadata() {
+        for width in 221..400 {
+            let width = width as f32;
+            let cover = hero_size(width);
+            assert!((72.0..=160.0).contains(&cover));
+            assert!(width - cover - hero_gap(width) >= 137.0);
+            assert!((0.0..=1.0).contains(&(hero_size(width + 1.0) - cover)));
+        }
+        assert_eq!(hero_size(410.0), 160.0);
+        assert_eq!(hero_gap(410.0), 24.0);
     }
 
     #[test]
