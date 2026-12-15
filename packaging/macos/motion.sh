@@ -61,11 +61,22 @@ plutil -lint "$plist" "$app/Contents/Library/LaunchAgents/$id.autostart.plist"
 [[ -s "$app/Contents/Resources/LICENSE" && -s "$app/Contents/Resources/Third Party Notices.txt" ]]
 [[ -s "$work/mount/Legal/Third Party Source.tar.gz" ]]
 [[ "$("$bin" --version)" = "spotifast-motion $version" ]]
-if "$bin" --help | grep -- '--demo'; then
+usage="$("$bin" --help)"
+if grep -q -- '--demo' <<< "$usage"; then
     echo "A demo build cannot be released" >&2
     exit 1
 fi
-if otool -L "$bin" | tail -n +2 | grep -vE '^[[:space:]]+(/System/Library/|/usr/lib/)'; then
+# A new Xcode SDK must not silently raise the oldest supported macOS.
+# Apple Silicon Mach-O uses LC_BUILD_VERSION; there is just one arm64 slice.
+minimum="$(otool -l "$bin" | awk '$1 == "minos" {print $2}')"
+declared="$(plutil -extract LSMinimumSystemVersion raw "$plist")"
+[[ "$minimum" = "$declared" || "$minimum" = "$declared.0" ]] || {
+    echo "Deployment target $minimum does not match bundle minimum $declared" >&2
+    exit 1
+}
+imports="$(otool -L "$bin")"
+[[ "$imports" == *"/usr/lib/"* || "$imports" == *"/System/Library/"* ]]
+if tail -n +2 <<< "$imports" | grep -vE '^[[:space:]]+(/System/Library/|/usr/lib/)'; then
     echo "The binary links a non-system library" >&2
     exit 1
 fi
