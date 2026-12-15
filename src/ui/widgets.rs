@@ -3561,6 +3561,36 @@ pub fn text_edit(ui: &mut Ui, locale: Locale, edit: egui::TextEdit<'_>) -> egui:
     output.response.response
 }
 
+// Egui picks this frame's click from the previous layout. Publish only the
+// IDs of those same fields, never their text or an unbounded history.
+struct SearchTarget(egui::Id);
+type SearchHits = egui::cache::FramePublisher<egui::Id, SearchTarget>;
+
+/// A fast click and the first typed key can arrive in the same native input
+/// packet. Route that key before global shortcuts run, not one frame later.
+pub(super) fn focus_typed_search_click(ctx: &egui::Context) {
+    let Some(clicked) = ctx.interaction_snapshot(|snapshot| snapshot.clicked) else {
+        return;
+    };
+    if ctx.input(|input| {
+        input.pointer.primary_clicked()
+            && input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Text(_)
+                        | egui::Event::Paste(_)
+                        | egui::Event::Key { pressed: true, .. }
+                )
+            })
+    }) {
+        ctx.memory_mut(|memory| {
+            if let Some(&SearchTarget(edit)) = memory.caches.cache::<SearchHits>().get(&clicked) {
+                memory.request_focus(edit);
+            }
+        });
+    }
+}
+
 /// A text field with a leading search icon.
 pub fn search_field(
     ui: &mut Ui,
@@ -3581,8 +3611,14 @@ pub fn search_field(
     // not send the next typed letters to global playback shortcuts.
     // Register the backing hit target first so the later Edit and Clear
     // controls keep their normal clicks. It adds no extra keyboard stop.
-    let pill_clicked = ui.interact(rect, id.with("pill"), Sense::CLICK).clicked();
-    let has_focus = pill_clicked || ui.memory(|memory| memory.has_focus(id));
+    let pill = ui.interact(rect, id.with("pill"), Sense::CLICK);
+    let pill_clicked = pill.clicked();
+    let has_focus = ui.memory_mut(|memory| {
+        let hits = memory.caches.cache::<SearchHits>();
+        hits.set(pill.id, SearchTarget(id));
+        hits.set(id, SearchTarget(id));
+        pill_clicked || memory.has_focus(id)
+    });
     let fill = if has_focus {
         palette.surface_hover
     } else {
@@ -3636,6 +3672,16 @@ pub fn search_field(
     // the buffer's order, flagged by direction, so the caret follows them.
     let text_color = palette.text;
     let mut layouter = |ui: &egui::Ui, buffer: &dyn egui::TextBuffer, _wrap_width: f32| {
+        // The magnifier lies outside TextEdit's own rect. Egui surrenders
+        // focus on that click before layout, then processes text immediately
+        // after layout. Restore focus here so a batched first letter is kept.
+        if pill_clicked {
+            ui.memory_mut(|memory| {
+                if !memory.has_focus(id) {
+                    memory.request_focus(id);
+                }
+            });
+        }
         let mut galley = ui
             .painter()
             .layout_job(egui::text::LayoutJob::simple_singleline(
@@ -4337,6 +4383,85 @@ mod tests {
     #[test]
     fn clicking_a_compact_search_pill_focuses_text_without_stealing_clear_or_caret() {
         check_search_pill(60.0);
+    }
+
+    #[test]
+    fn a_filter_click_and_first_letter_in_one_frame_do_not_open_fullscreen_lyrics() {
+        let mut app = test_app();
+        crate::demo::populate(&mut app);
+        for (width, on_icon, same_frame) in [
+            (60.0, true, false),
+            (176.0, true, true),
+            (176.0, true, false),
+            (176.0, false, false),
+        ] {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let id = egui::Id::unique("fast-filter");
+            let mut text = String::new();
+            let mut frame = |events| {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        // Keep the production order: shortcuts, then the page.
+                        super::super::keys::handle(&mut app, ui.ctx());
+                        search_field(
+                            ui,
+                            &Palette::dark(),
+                            Locale::English,
+                            id,
+                            &mut text,
+                            "Filter",
+                            width,
+                        );
+                    },
+                );
+                output.textures_delta.clear();
+            };
+            frame(vec![]);
+            let pill = ctx.read_response(id.with("pill")).unwrap().rect;
+            let pos = if on_icon {
+                pos2(pill.left() + 12.0, pill.center().y)
+            } else {
+                ctx.read_response(id).unwrap().interact_rect.center()
+            };
+            let pointer = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let mut events = vec![egui::Event::PointerMoved(pos), pointer(true)];
+            if !same_frame {
+                frame(std::mem::take(&mut events));
+            }
+            events.extend([
+                pointer(false),
+                egui::Event::Key {
+                    key: egui::Key::F,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::Text("f".into()),
+            ]);
+            frame(events);
+            assert!(
+                app.actions.is_empty(),
+                "unexpected shortcut: {:?}",
+                app.actions
+            );
+            assert_eq!(
+                text, "f",
+                "width {width}, icon {on_icon}, same frame {same_frame}"
+            );
+            assert!(ctx.text_edit_focused());
+        }
+        app.backend.shutdown();
     }
 
     #[test]

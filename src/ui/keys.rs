@@ -35,6 +35,7 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
     // A focused song row still takes Ctrl+arrow and plain shortcuts to
     // control playback; a text field uses those keys for typing and moving
     // its caret.
+    super::widgets::focus_typed_search_click(ctx);
     let editing_text = ctx.text_edit_focused();
     let songs_picked = app.picked_rows(app.page()).is_some();
     let mut actions = Vec::new();
