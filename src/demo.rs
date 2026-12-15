@@ -2203,6 +2203,27 @@ mod tests {
             "{clip:?} vs {side:?}"
         );
 
+        let midpoint = draw(&mut app, 0.058, vec![]);
+        let side_mid = drawer_edge(&ctx, "sidebar");
+        assert!((165.0..275.0).contains(&side_mid.width()), "{side_mid:?}");
+        let home = midpoint
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text)
+                    if text.galley.job.text == "Home"
+                        && shape.clip_rect.right() <= side_mid.right() + 0.01 =>
+                {
+                    Some(text.pos.x)
+                }
+                _ => None,
+            })
+            .expect("recognizable navigation is already visible halfway through the reveal");
+        assert!(
+            (30.0..59.0).contains(&home),
+            "Home is not lost beyond the left edge: {home}"
+        );
+
         draw(&mut app, 0.06, drawer_shortcut());
         let closing = drawer_edge(&ctx, "sidebar").width();
         assert!(app.settings.sidebar_visible && closing < side.width());

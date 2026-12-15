@@ -589,10 +589,15 @@ pub(super) fn show_beside(
     let response = panel.show(ui, |ui| {
         ui.take_available_space();
         let visible = ui.max_rect();
-        let natural_left = if presentation.moving {
-            visible.right() - fitted
+        // The shelf's edge does the large movement. Let text and artwork drift
+        // only a few points into place so a half-open shelf already shows its
+        // items, not just the empty trailing side of a translated wide grid.
+        let content_slide = 24.0 * (1.0 - presentation.fraction);
+        let natural_left = visible.left() - content_slide;
+        let natural_right = if presentation.moving {
+            natural_left + fitted
         } else {
-            visible.left()
+            visible.right()
         };
         let rect = Rect::from_min_max(
             pos2(
@@ -600,7 +605,7 @@ pub(super) fn show_beside(
                 (visible.top() + top).min(visible.bottom()),
             ),
             pos2(
-                visible.right() - 8.0,
+                natural_right - 8.0,
                 visible.bottom() - if expanded_art { 0.0 } else { 8.0 },
             ),
         );
