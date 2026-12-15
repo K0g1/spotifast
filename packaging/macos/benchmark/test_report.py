@@ -14,15 +14,18 @@ import report
 HOST = 1000.0
 
 
-def ui(*, renderer="Metal", epoch=HOST, clock=report.HOST_CLOCK, visible=1, power=0):
+def ui(*, renderer="Metal", epoch=HOST, clock=report.HOST_CLOCK, visible=1, power=0,
+       scroll_hz=40):
     frames = [
         [0, .2, 1.0, 0, 0, 1, 1200, 800, 2.0, 0, 1, visible, power],
     ]
-    offsets = [0, 500, 1000, 500] * 20
+    scroll_count = 2 * scroll_hz
+    offsets = ([0, 500, 1000, 500] * 20 if scroll_hz == 40 else
+               [1000*(1-abs(1-2*i/(scroll_count-1))) for i in range(scroll_count)])
     panels = [0, 1, 0, 2, 0, 3, 0, 0] * 10
     for frame, sample in enumerate(offsets + panels, start=1):
-        scroll = frame <= 80
-        t = (2 + (frame-1)/40) if scroll else (4 + (frame-81)/40)
+        scroll = frame <= scroll_count
+        t = (2 + (frame-1)/scroll_hz) if scroll else (4 + (frame-scroll_count-1)/40)
         frames.append([frame, t, 2.0, sample if scroll else 0, 0 if scroll else sample,
                        1, 1200, 800, 2.0, 0, 1, visible, power])
     return {
@@ -31,7 +34,7 @@ def ui(*, renderer="Metal", epoch=HOST, clock=report.HOST_CLOCK, visible=1, powe
         "phases": [{"name": "idle", "start_s": 0, "end_s": 1},
                    {"name": "scroll", "start_s": 2, "end_s": 4},
                    {"name": "drawer", "start_s": 4, "end_s": 6}],
-        "active_hooks": 160, "hidden_hooks": 0,
+        "active_hooks": scroll_count + len(panels), "hidden_hooks": 0,
         "toggle_columns": ["scheduled_s", "dispatched_s", "action"],
         "toggles": [[4, 4.01, 1], [4.3, 4.31, 2]],
     }
@@ -325,6 +328,28 @@ class ReportTests(unittest.TestCase):
         d = report.summarize(self.out)
         self.assertEqual(d["cohorts"], [])
         self.assertEqual(d["status"], "partial")
+
+    def test_cap_sanity_needs_faster_matched_uncapped_opportunity(self):
+        # Same fixture, workload, viewport and renderer. This only tests
+        # app callbacks, not Metal or physical present rate.
+        self.run_fixture(ui_data=ui(scroll_hz=120), clock_data=display(clock_hz=120, mode_hz=0))
+        self.run_fixture("motion-30-1", cap=30, ui_data=ui(scroll_hz=33),
+                         clock_data=display(clock_hz=120, mode_hz=0))
+        self.run_fixture("motion-60-1", cap=60, ui_data=ui(scroll_hz=60),
+                         clock_data=display(clock_hz=120, mode_hz=0))
+        self.run_fixture("motion-120-1", cap=120, ui_data=ui(scroll_hz=118),
+                         clock_data=display(clock_hz=120, mode_hz=0))
+        checks = {x["cap"]: x for x in report.summarize(self.out)["cap_sanity"]}
+        self.assertEqual(checks[30]["state"], "above_callback_ceiling")
+        self.assertEqual(checks[60]["state"], "consistent_with_callback_ceiling")
+        self.assertEqual(checks[120]["state"], "display_or_renderer_bound")
+        self.assertEqual(checks[60]["matched_uncapped_runs"], ["motion-0-1"])
+
+    def test_cap_without_comparable_renderer_or_uncapped_run_is_not_exercised(self):
+        self.run_fixture(ui_data=ui(renderer="OpenGL", scroll_hz=120))
+        self.run_fixture("motion-60-1", cap=60, ui_data=ui(scroll_hz=60))
+        checks = report.summarize(self.out)["cap_sanity"]
+        self.assertEqual(checks[0]["state"], "not_exercised")
 
     def test_offscreen_or_growing_viewport_disqualifies_same_backend_fixture(self):
         self.run_fixture("stock-0-1", arm="stock")

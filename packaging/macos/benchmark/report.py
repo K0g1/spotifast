@@ -928,6 +928,76 @@ def cohorts_for(runs, pairs):
 
 
 
+
+def active_scroll_rate(run):
+    """Return app cadence only if the phase actually exercised the workload."""
+    phase = run["phases"].get("scroll", {})
+    if (run["state"] != "recorded" or not phase.get("workload_observed")
+            or (phase.get("callback_coverage") or 0) < .75
+            or phase["app_callback_gap_ms"]["n"] < 20 or phase["missing_ui_sequence_indices"]
+            or phase["unfocused_callbacks"] or phase["not_visible_callbacks"]
+            or phase["power_budget"]["background"] or phase["power_budget"]["saver"]):
+        return None
+    return phase["observed_callback_rate_hz"]
+
+
+def cap_controls_match(capped, default):
+    if any(capped.get(k) != default.get(k) for k in (
+            "revision", "os", "arch", "renderer", "adapter", "workload", "requested_size",
+            "host_id", "observers_requested",
+    )):
+        return False
+    left, right = (run["phases"]["scroll"] for run in (capped, default))
+    if (len(left["viewport_width_height_scale"]) != 1
+            or left["viewport_width_height_scale"] != right["viewport_width_height_scale"]
+            or not math.isclose(left["duration_s"], right["duration_s"], rel_tol=.02, abs_tol=.1)
+            or not math.isclose(left["scroll_travel_pt"], right["scroll_travel_pt"], rel_tol=.06, abs_tol=50)):
+        return False
+    for section, keys in (("display", ("mode_pixel_width", "mode_pixel_height", "mode_refresh_hz")),
+                          ("host", ("hardware_model", "os_build"))):
+        for key in keys:
+            a, b = (run["display"][section].get(key) for run in (capped, default))
+            if a is not None and b is not None and a != b:
+                return False
+    return True
+
+
+def cap_sanity_for(runs):
+    """A cap can be exercised only when the same Motion workload already ran faster."""
+    defaults = [(base, hz) for base in runs if base["arm"] == "motion" and base["cap"] == 0
+                and (hz := active_scroll_rate(base)) is not None]
+    for run in runs:
+        if run["arm"] != "motion" or not run["cap"]:
+            continue
+        cap = run["cap"]
+        limit = cap * 1.05
+        observed = active_scroll_rate(run)
+        matched = [(base["id"], hz) for base, hz in defaults if observed is not None
+                   and cap_controls_match(run, base)]
+        ref = quantiles(hz for _, hz in matched)
+        opportunity_hz = run["phases"].get("scroll", {}).get("display_budget", {}).get("hz")
+        if observed is None:
+            state, reason = "not_exercised", "active scroll capture was missing, sparse, unfocused or invalid"
+        elif not matched:
+            state, reason = "not_exercised", "no same-renderer uncapped Motion scroll reference"
+        elif ref["median"] <= limit:
+            if opportunity_hz is not None and opportunity_hz <= limit:
+                state, reason = "display_or_renderer_bound", "uncapped callback cadence and the display budget did not exceed the cap tolerance"
+            else:
+                state, reason = "not_exercised", "uncapped callback cadence did not demonstrate a faster opportunity"
+        elif observed > limit:
+            state, reason = "above_callback_ceiling", "effective app callback cadence exceeded the cap tolerance"
+        else:
+            state, reason = "consistent_with_callback_ceiling", "uncapped Motion ran faster; capped callback cadence stayed within the cap tolerance"
+        yield {
+            "run_id": run["id"], "cap": cap, "trial": run["trial"], "state": state, "reason": reason,
+            "cap_tolerance_hz": limit, "active_scroll_callback_hz": observed,
+            "matched_uncapped_runs": [id_ for id_, _ in matched], "uncapped_callback_hz": ref,
+            "display_opportunity_hz": opportunity_hz,
+        }
+
+
+
 METHODOLOGY = [
     "App callback rate is (observed frame starts − 1) / first-to-last elapsed seconds, not displayed FPS. "
     "Gap tails use adjacent recorded frame indices only; missing trace rows are not slow frames. "
@@ -945,6 +1015,9 @@ METHODOLOGY = [
     "Percentiles are per-run linear interpolation. Resources are whole-process CPU seconds and peak resident "
     "memory, not steady-state/GPU consumption. Same-renderer pairs and products-as-run comparisons are separate, and each uses the median of per-trial statistics. "
     "Hosted VM results do not establish physical ProMotion performance.",
+    "Cap checks use effective app callback cadence during active scrolling, with 5% tolerance. They "
+    "exercise a limit only if comparable uncapped Motion callbacks ran faster. They do not prove "
+    "every individual callback met the limit or that a physical display presented at that rate.",
 ]
 
 
@@ -965,6 +1038,7 @@ def summarize(root):
         "status": "no_runs" if not runs else "partial" if any(r["state"] != "recorded" for r in runs) else "recorded",
         "runs": runs, "paired_comparisons": pairs, "orphaned_companions": orphaned,
         "cohorts": list(cohorts_for(runs, pairs)),
+        "cap_sanity": list(cap_sanity_for(runs)),
         "methodology": METHODOLOGY,
     }
 
@@ -1050,6 +1124,18 @@ def markdown(report):
                 f"{run['state']} | {show(run['cpu_s'])} / {show(run['peak_rss_mib'], 1)} | "
                 f"{phases.get('idle', {}).get('observed_app_callbacks', '—')} | {scene_cell('scroll')} | {scene_cell('drawer')} |"
             )
+
+        if report["cap_sanity"]:
+            lines.extend([
+                "", "## Frame-rate cap sanity checks", "",
+                "| Cap | Active scroll callbacks/s | Matched uncapped callbacks/s, median | Result |",
+                "| ---: | ---: | ---: | --- |",
+            ])
+            for cap in report["cap_sanity"]:
+                lines.append(
+                    f"| {cap['cap']} | {show(cap['active_scroll_callback_hz'], 1)} | "
+                    f"{show(cap['uncapped_callback_hz']['median'], 1)} | {esc(cap['reason'])} |"
+                )
 
         lines.extend(["", "## Actual Metal drawable timestamps", ""])
         if all(not run["metal"]["surfaces"] for run in runs):
