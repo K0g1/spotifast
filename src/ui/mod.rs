@@ -139,8 +139,15 @@ fn keep_room_for_panels(app: &App, ctx: &Context) {
         return;
     }
     let panels = app.lyrics_fullscreen.is_none();
+    // As the library moves, use the settled target for the native window's
+    // minimum. Only the inner layout follows the presentation fraction.
+    let library_target = if app.settings.sidebar_visible {
+        1.0
+    } else {
+        0.0
+    };
     let width = main_min_width(
-        topbar::least_width(ctx),
+        topbar::least_width_for_library(ctx, Some(library_target)),
         panels && app.settings.sidebar_visible,
         panels && (app.show_queue_panel || app.show_lyrics_panel || app.show_friends_panel),
     )

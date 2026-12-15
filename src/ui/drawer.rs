@@ -225,14 +225,22 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
     ];
     let timing = FrameTime::read(ui.ctx(), app.window_hidden);
     let library = super::sidebar::animate(ui.ctx(), app.settings.sidebar_visible, timing);
+    let page_room = super::topbar::least_width_for_library(ui.ctx(), Some(library.fraction));
     let mut views = selected.into_iter().flatten();
     let target = Pose::settled(views.next());
     // Regular actions are mutually exclusive. A demo layout can explicitly
     // request several panels at once, in their original right-to-left order.
     if views.next().is_some() {
-        super::sidebar::show_beside(app, ui, SIDE_PANEL_MIN_WIDTH, library);
+        super::sidebar::show_beside(app, ui, SIDE_PANEL_MIN_WIDTH, page_room, library);
         for view in selected.into_iter().flatten() {
-            standalone(app, ui, view);
+            panel(
+                app,
+                ui,
+                Pose::settled(Some(view)),
+                Some(view),
+                false,
+                page_room,
+            );
         }
         return;
     }
@@ -241,18 +249,34 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
         app,
         ui,
         SIDE_PANEL_MIN_WIDTH * slide.current.open(),
+        page_room,
         library,
     );
-    panel(app, ui, slide.current, target.view, slide.duration > 0.0);
+    panel(
+        app,
+        ui,
+        slide.current,
+        target.view,
+        slide.duration > 0.0,
+        page_room,
+    );
 }
 
 /// Standalone entry points used outside the main window layout.
 pub(super) fn standalone(app: &mut App, ui: &mut Ui, view: View) {
     let view = Some(view);
-    panel(app, ui, Pose::settled(view), view, false);
+    let page_room = super::topbar::least_width(ui.ctx());
+    panel(app, ui, Pose::settled(view), view, false, page_room);
 }
 
-fn panel(app: &mut App, ui: &mut Ui, pose: Pose, target: Option<View>, moving: bool) {
+fn panel(
+    app: &mut App,
+    ui: &mut Ui,
+    pose: Pose,
+    target: Option<View>,
+    moving: bool,
+    page_room: f32,
+) {
     let Some(view) = pose.view.filter(|_| pose.open() > 0.0) else {
         // The page keeps the same widget ids whether the drawer is open or not.
         ui.skip_ahead_auto_ids(1);
@@ -260,7 +284,7 @@ fn panel(app: &mut App, ui: &mut Ui, pose: Pose, target: Option<View>, moving: b
     };
     let id = view.id();
     let available = ui.available_width();
-    let room = available - super::topbar::least_width(ui.ctx());
+    let room = available - page_room;
     let chosen = view.chosen(app);
     let shell = Panel::right(id)
         .show_separator_line(false)

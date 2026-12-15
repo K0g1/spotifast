@@ -490,7 +490,7 @@ fn slide_id() -> Id {
 
 #[derive(Clone, Copy)]
 pub(super) struct Presentation {
-    fraction: f32,
+    pub fraction: f32,
     moving: bool,
     interactive: bool,
 }
@@ -541,13 +541,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     } else {
         0.0
     };
-    show_beside(app, ui, beside, Presentation::open());
+    let page_room = super::topbar::least_width(ui.ctx());
+    show_beside(app, ui, beside, page_room, Presentation::open());
 }
 
 pub(super) fn show_beside(
     app: &mut App,
     ui: &mut egui::Ui,
     beside: f32,
+    page_room: f32,
     presentation: Presentation,
 ) {
     if presentation.fraction <= 0.0 {
@@ -561,7 +563,7 @@ pub(super) fn show_beside(
     // The traffic lights float over the top-left of the sidebar now, so the
     // first nav row has to start below them.
     let top = 12.0 + theme::titlebar_inset(ui.ctx()) + super::linux_left_controls_inset(ui.ctx());
-    let room = ui.available_width() - super::topbar::least_width(ui.ctx()) - beside;
+    let room = ui.available_width() - page_room - beside;
     let chosen = app.settings.sidebar_width;
     let fitted = chosen.clamp(
         super::SIDEBAR_MIN_WIDTH,

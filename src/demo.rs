@@ -2351,6 +2351,51 @@ mod tests {
     }
 
     #[test]
+    fn library_sidebar_releases_compact_space_without_a_right_edge_wobble() {
+        for width in [900.0, 960.0, 1080.0] {
+            let (ctx, mut app) = accessible_app(&format!("library-fit-{width}"));
+            app.settings.sidebar_width = 380.0;
+            app.settings.queue_width = 360.0;
+            app.friends = Loadable::Loaded(Vec::new());
+            app.show_friends_panel = true;
+            let draw =
+                |app: &mut App, time, events| library_motion_frame(&ctx, app, time, width, events);
+            for tick in 0..=4 {
+                draw(&mut app, f64::from(tick) / 120.0, vec![]);
+            }
+            let settled = drawer_edge(&ctx, "friends-panel").width();
+            let start_close = 0.04;
+            draw(&mut app, start_close, drawer_shortcut());
+            let mut previous = settled;
+            for tick in 1..=25 {
+                draw(&mut app, start_close + f64::from(tick) / 120.0, vec![]);
+                let right = drawer_edge(&ctx, "friends-panel").width();
+                assert!(
+                    right + 1.0 >= previous,
+                    "closing at {width}px: {right} after {previous}"
+                );
+                previous = right;
+            }
+            assert!(previous >= settled && previous <= 360.0);
+            let start_open = 0.27;
+            draw(&mut app, start_open, drawer_shortcut());
+            for tick in 1..=26 {
+                draw(&mut app, start_open + f64::from(tick) / 120.0, vec![]);
+                let right = drawer_edge(&ctx, "friends-panel").width();
+                assert!(
+                    right <= previous + 1.0,
+                    "opening at {width}px: {right} after {previous}"
+                );
+                previous = right;
+            }
+            assert_eq!(previous, settled);
+            assert_eq!(app.settings.queue_width, 360.0);
+            assert_eq!(app.settings.sidebar_width, 380.0);
+            app.backend.shutdown();
+        }
+    }
+
+    #[test]
     fn right_drawer_moves_real_content_without_saving_transient_widths() {
         use egui::accesskit::{Action as Accessible, Role};
         let (ctx, mut app) = accessible_app("drawer-slide");
