@@ -7,6 +7,42 @@ use egui::{Frame, Id, Panel, Ui, UiBuilder, Vec2};
 
 use crate::{app::App, model::Action, motion, theme::SIDE_PANEL_MIN_WIDTH};
 
+/// The two edges use one input clock and the same motion settings. Context
+/// state is per-window and is reset instead of replayed after a different view.
+#[derive(Clone, Copy)]
+pub(super) struct FrameTime {
+    pub now: f64,
+    pub frame: u64,
+    snap: bool,
+}
+
+impl FrameTime {
+    fn read(ctx: &egui::Context, window_hidden: bool) -> Self {
+        let (now, hidden) = ctx.input(|i| (i.time, i.viewport().visible() == Some(false)));
+        Self {
+            now,
+            frame: ctx.cumulative_frame_nr(),
+            snap: hidden || window_hidden || motion::reduced(ctx),
+        }
+    }
+
+    pub fn should_snap(self, last: f64, frame: u64) -> bool {
+        self.snap || self.frame.saturating_sub(frame) > 1 || self.now < last
+    }
+
+    pub fn start(self, last: f64) -> f64 {
+        // The action took effect just after the previous UI pass. Count
+        // its time, but not a long idle gap before a menu action.
+        last.max(self.now - 1.0 / 60.0)
+    }
+}
+
+/// A quick takeoff with a soft landing, independent of the display rate.
+pub(super) fn ease(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3) * (1.0 + 1.7 * t)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum View {
     Queue,
@@ -76,7 +112,7 @@ impl Pose {
     fn interpolate(self, to: Self, t: f32) -> Self {
         // A quick takeoff with a soft landing. Use the same curve at every
         // refresh rate, and the last painted pose as the start on reversal.
-        let eased = 1.0 - (1.0 - t).powi(3) * (1.0 + 1.7 * t);
+        let eased = ease(t);
         let widths = self.widths + (to.widths - self.widths) * eased;
         let switching = self.view.is_some() && to.view.is_some() && self.view != to.view;
         let (view, opacity) = if switching {
@@ -128,16 +164,19 @@ impl Slide {
     fn advance(&mut self, target: Pose, now: f64, frame: u64, reduced: bool) {
         // Restore an already-open panel as-is on startup, returning from
         // full screen, or after signing back in. Never replay stale content.
-        if reduced || frame.saturating_sub(self.frame) > 1 || now < self.last {
+        let timing = FrameTime {
+            now,
+            frame,
+            snap: reduced,
+        };
+        if timing.should_snap(self.last, self.frame) {
             *self = Self::new(target, now, frame);
             return;
         }
         if self.to != target {
             self.from = self.current;
             self.to = target;
-            // The action took effect just after the previous UI pass.
-            // Count its time, but not a long idle gap before a menu action.
-            self.start = self.last.max(now - 1.0 / 60.0);
+            self.start = timing.start(self.last);
             let distance = (self.from.open() - target.open()).abs().sqrt();
             self.duration = if target.view.is_none() {
                 0.150 * distance
@@ -163,15 +202,13 @@ impl Slide {
     }
 }
 
-fn animate(ctx: &egui::Context, target: Pose, window_hidden: bool) -> Slide {
-    let (now, hidden) = ctx.input(|i| (i.time, i.viewport().visible() == Some(false)));
-    let frame = ctx.cumulative_frame_nr();
-    let reduced = hidden || window_hidden || motion::reduced(ctx);
+fn animate(ctx: &egui::Context, target: Pose, timing: FrameTime) -> Slide {
+    let FrameTime { now, frame, snap } = timing;
     let slide = ctx.data_mut(|data| {
         let state = data.get_temp_mut_or_insert_with(Id::unique("right-drawer"), || {
             Slide::new(target, now, frame)
         });
-        state.advance(target, now, frame, reduced);
+        state.advance(target, now, frame, snap);
         *state
     });
     if slide.duration > 0.0 {
@@ -186,23 +223,26 @@ pub(super) fn show(app: &mut App, ui: &mut Ui) {
         app.show_lyrics_panel.then_some(View::Lyrics),
         app.show_friends_panel.then_some(View::Activity),
     ];
+    let timing = FrameTime::read(ui.ctx(), app.window_hidden);
+    let library = super::sidebar::animate(ui.ctx(), app.settings.sidebar_visible, timing);
     let mut views = selected.into_iter().flatten();
     let target = Pose::settled(views.next());
     // Regular actions are mutually exclusive. A demo layout can explicitly
     // request several panels at once, in their original right-to-left order.
     if views.next().is_some() {
-        if app.settings.sidebar_visible {
-            super::sidebar::show(app, ui);
-        }
+        super::sidebar::show_beside(app, ui, SIDE_PANEL_MIN_WIDTH, library);
         for view in selected.into_iter().flatten() {
             standalone(app, ui, view);
         }
         return;
     }
-    let slide = animate(ui.ctx(), target, app.window_hidden);
-    if app.settings.sidebar_visible {
-        super::sidebar::show_beside(app, ui, SIDE_PANEL_MIN_WIDTH * slide.current.open());
-    }
+    let slide = animate(ui.ctx(), target, timing);
+    super::sidebar::show_beside(
+        app,
+        ui,
+        SIDE_PANEL_MIN_WIDTH * slide.current.open(),
+        library,
+    );
     panel(app, ui, slide.current, target.view, slide.duration > 0.0);
 }
 
@@ -384,7 +424,11 @@ mod tests {
                 .occluded = Some(hidden);
             let mut sample = None;
             let mut out = ctx.run_ui(input, |ui| {
-                sample = Some(animate(ui.ctx(), Pose::settled(view), false));
+                sample = Some(animate(
+                    ui.ctx(),
+                    Pose::settled(view),
+                    FrameTime::read(ui.ctx(), false),
+                ));
             });
             let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
             out.textures_delta.clear();

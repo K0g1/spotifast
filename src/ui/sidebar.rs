@@ -3,7 +3,7 @@
 mod projection;
 use self::projection::{Row, order_entries, projected_rows};
 
-use egui::{Align, CornerRadius, Frame, Layout, Margin, Rect, Sense, Vec2, pos2, vec2};
+use egui::{Align, CornerRadius, Frame, Id, Layout, Rect, Sense, UiBuilder, Vec2, pos2, vec2};
 
 use crate::api::models::pick_image;
 use crate::app::App;
@@ -424,58 +424,215 @@ fn sort_menu(app: &mut App, ui: &mut egui::Ui, shelf: Filter, selected: LibraryS
     });
 }
 
+// Keep the library content at one reading width while the shell's edge moves.
+// Interactions, grid columns, scroll offsets and resize history must not be
+// rebuilt as a new panel each time the sidebar crosses a clipping boundary.
+const SIDEBAR_ID: &str = "sidebar";
+const SIDEBAR_MAX_WIDTH: f32 = 600.0;
+
+#[derive(Clone, Copy)]
+struct Slide {
+    from: f32,
+    fraction: f32,
+    target_open: bool,
+    start: f64,
+    duration: f32,
+    last: f64,
+    frame: u64,
+}
+
+impl Slide {
+    fn settled(target_open: bool, timing: super::drawer::FrameTime) -> Self {
+        let fraction = if target_open { 1.0 } else { 0.0 };
+        Self {
+            from: fraction,
+            fraction,
+            target_open,
+            start: timing.now,
+            duration: 0.0,
+            last: timing.now,
+            frame: timing.frame,
+        }
+    }
+
+    fn advance(&mut self, target_open: bool, timing: super::drawer::FrameTime) {
+        if timing.should_snap(self.last, self.frame) {
+            *self = Self::settled(target_open, timing);
+            return;
+        }
+        let target = if target_open { 1.0 } else { 0.0 };
+        if target_open != self.target_open {
+            self.target_open = target_open;
+            self.from = self.fraction;
+            self.start = timing.start(self.last);
+            let total = if target_open { 0.185 } else { 0.150 };
+            self.duration = total * (target - self.from).abs().sqrt();
+        }
+        if self.duration > 0.0 {
+            let t = ((timing.now - self.start) / f64::from(self.duration)) as f32;
+            if t < 1.0 {
+                self.fraction = self.from + (target - self.from) * super::drawer::ease(t);
+            } else {
+                self.fraction = target;
+                self.duration = 0.0;
+            }
+        } else {
+            self.fraction = target;
+        }
+        self.last = timing.now;
+        self.frame = timing.frame;
+    }
+}
+
+fn slide_id() -> Id {
+    Id::unique("library-sidebar-slide")
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Presentation {
+    fraction: f32,
+    moving: bool,
+    interactive: bool,
+}
+
+impl Presentation {
+    fn open() -> Self {
+        Self {
+            fraction: 1.0,
+            moving: false,
+            interactive: true,
+        }
+    }
+}
+
+/// Zero when closed, one when open; updated by the main layout before it
+/// draws the top bar. Standalone previews fall back to their requested state.
+pub(super) fn visible_fraction(ctx: &egui::Context, target_open: bool) -> f32 {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data(|data| data.get_temp::<Slide>(slide_id()))
+        .filter(|state| state.frame == frame)
+        .map_or(if target_open { 1.0 } else { 0.0 }, |state| state.fraction)
+}
+
+pub(super) fn animate(
+    ctx: &egui::Context,
+    target_open: bool,
+    timing: super::drawer::FrameTime,
+) -> Presentation {
+    let state = ctx.data_mut(|data| {
+        let state =
+            data.get_temp_mut_or_insert_with(slide_id(), || Slide::settled(target_open, timing));
+        state.advance(target_open, timing);
+        *state
+    });
+    if state.duration > 0.0 {
+        ctx.request_repaint();
+    }
+    Presentation {
+        fraction: visible_fraction(ctx, target_open),
+        moving: state.duration > 0.0,
+        interactive: target_open,
+    }
+}
+
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let beside = if app.show_queue_panel || app.show_lyrics_panel || app.show_friends_panel {
         theme::SIDE_PANEL_MIN_WIDTH
     } else {
         0.0
     };
-    show_beside(app, ui, beside);
+    show_beside(app, ui, beside, Presentation::open());
 }
 
-pub(super) fn show_beside(app: &mut App, ui: &mut egui::Ui, beside: f32) {
+pub(super) fn show_beside(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    beside: f32,
+    presentation: Presentation,
+) {
+    if presentation.fraction <= 0.0 {
+        // The remaining panels and the page keep their widget IDs.
+        ui.skip_ahead_auto_ids(1);
+        return;
+    }
     let palette = app.palette;
     let expanded_art = has_expanded_art(app);
     let floating_art = app.settings.sidebar_grid && expanded_art;
     // The traffic lights float over the top-left of the sidebar now, so the
     // first nav row has to start below them.
-    let top = 12
-        + theme::titlebar_inset(ui.ctx()) as i8
-        + super::linux_left_controls_inset(ui.ctx()) as i8;
-    let fit = super::yielding_panel(
-        ui,
-        "sidebar",
-        super::SIDEBAR_MIN_WIDTH..=600.0,
-        app.settings.sidebar_width,
-        ui.available_width() - super::topbar::least_width(ui.ctx()) - beside,
+    let top = 12.0 + theme::titlebar_inset(ui.ctx()) + super::linux_left_controls_inset(ui.ctx());
+    let room = ui.available_width() - super::topbar::least_width(ui.ctx()) - beside;
+    let chosen = app.settings.sidebar_width;
+    let fitted = chosen.clamp(
+        super::SIDEBAR_MIN_WIDTH,
+        room.clamp(super::SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH),
     );
-    let panel = egui::Panel::left("sidebar")
-        .resizable(true)
-        .default_size(app.settings.sidebar_width)
-        .size_range(fit.range.clone())
+    let panel = egui::Panel::left(SIDEBAR_ID)
         .show_separator_line(false)
-        .frame(Frame::new().fill(palette.panel).inner_margin(Margin {
-            left: 12,
-            right: 8,
-            top,
-            bottom: if expanded_art { 0 } else { 8 },
-        }));
+        .frame(Frame::new().fill(palette.panel));
+    let fit = (!presentation.moving).then(|| {
+        super::yielding_panel(
+            ui,
+            SIDEBAR_ID,
+            super::SIDEBAR_MIN_WIDTH..=SIDEBAR_MAX_WIDTH,
+            chosen,
+            room,
+        )
+    });
+    let panel = if let Some(fit) = &fit {
+        panel.default_size(chosen).size_range(fit.range.clone())
+    } else {
+        panel
+            .exact_size(fitted * presentation.fraction)
+            .resizable(false)
+    };
     let response = panel.show(ui, |ui| {
-        let art_rect = expanded_art.then(|| expanded_art_rect(ui));
-        if let Some(rect) = art_rect.filter(|_| !floating_art) {
-            reserve_expanded_art(ui, rect);
+        ui.take_available_space();
+        let visible = ui.max_rect();
+        let natural_left = if presentation.moving {
+            visible.right() - fitted
+        } else {
+            visible.left()
+        };
+        let rect = Rect::from_min_max(
+            pos2(
+                natural_left + 12.0,
+                (visible.top() + top).min(visible.bottom()),
+            ),
+            pos2(
+                visible.right() - 8.0,
+                visible.bottom() - if expanded_art { 0.0 } else { 8.0 },
+            ),
+        );
+        let mut body = ui.new_child(
+            UiBuilder::new()
+                .id_salt("library-body")
+                .layout(Layout::top_down(Align::Min))
+                .max_rect(rect),
+        );
+        // Only the shell's visible strip may paint or receive input.
+        // Leave enough of the opening controls visible before enabling them.
+        let opacity = body.opacity() * presentation.fraction.sqrt();
+        if !presentation.interactive || visible.width() < 44.0 {
+            body.disable();
         }
-        contents(app, ui, art_rect.filter(|_| floating_art));
+        body.set_opacity(opacity);
+        let art_rect = expanded_art.then(|| expanded_art_rect(&body));
+        if let Some(rect) = art_rect.filter(|_| !floating_art) {
+            reserve_expanded_art(&mut body, rect);
+        }
+        contents(app, &mut body, art_rect.filter(|_| floating_art));
         if let Some(rect) = art_rect {
             if floating_art {
-                paint_grid_art_mask(app, ui, rect);
+                paint_grid_art_mask(app, &body, rect);
             }
-            paint_expanded_art(app, ui, rect);
+            paint_expanded_art(app, &mut body, rect);
         }
     });
     let width = response.response.rect.width();
-    if (width - app.settings.sidebar_width).abs() > 1.0
-        && super::panel_width_chosen(ui, "sidebar", &fit)
+    if let Some(fit) = fit
+        && (width - chosen).abs() > 1.0
+        && super::panel_width_chosen(ui, SIDEBAR_ID, &fit)
     {
         app.settings.sidebar_width = width;
         app.actions.push(Action::SettingsChanged);

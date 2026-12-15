@@ -2103,6 +2103,232 @@ mod tests {
         (ctx, app)
     }
 
+    fn library_motion_frame(
+        ctx: &egui::Context,
+        app: &mut App,
+        time: f64,
+        width: f32,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 800.0),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| app.frame_ui(ui),
+        );
+        output.textures_delta.clear();
+        output
+    }
+
+    fn drawer_edge(ctx: &egui::Context, id: &str) -> egui::Rect {
+        egui::containers::panel::PanelState::load(ctx, crate::ui::root_panel_id(id))
+            .expect("drawn panel")
+            .outer_rect
+    }
+
+    fn drawer_shortcut() -> Vec<egui::Event> {
+        vec![
+            egui::Event::Key {
+                key: egui::Key::B,
+                physical_key: Some(egui::Key::B),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            },
+            egui::Event::Key {
+                key: egui::Key::B,
+                physical_key: Some(egui::Key::B),
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            },
+        ]
+    }
+
+    #[test]
+    fn library_sidebar_slides_reverses_and_keeps_the_same_controls() {
+        use egui::accesskit::{Action as Accessible, Role};
+        let (ctx, mut app) = accessible_app("library-slide");
+        app.settings.sidebar_width = 350.0;
+        app.settings.sidebar_grid = true;
+        let width = 1440.0;
+        let draw =
+            |app: &mut App, time, events| library_motion_frame(&ctx, app, time, width, events);
+        draw(&mut app, 0.0, vec![]);
+        let out = draw(&mut app, 0.01, vec![]);
+        let tree = out.platform_output.accesskit_update.as_ref().unwrap();
+        let library_search = |tree| accessible_node(tree, "Search Your Library", Role::Button);
+        let search = library_search(tree);
+        let hide_name = if cfg!(target_os = "macos") {
+            "Hide sidebar (Cmd+B)"
+        } else {
+            "Hide sidebar (Ctrl+B)"
+        };
+        let hide = accessible_node(tree, hide_name, Role::Button);
+        draw(
+            &mut app,
+            0.02,
+            vec![accessible_action(hide, Accessible::Click, None)],
+        );
+        assert!(!app.settings.sidebar_visible);
+        let first = draw(&mut app, 0.03, vec![]);
+        let side = drawer_edge(&ctx, "sidebar");
+        assert!(side.width() > 260.0 && side.width() < 350.0, "{side:?}");
+        assert_eq!(side.left(), 0.0);
+        assert_eq!(side.bottom(), drawer_edge(&ctx, "player-bar").top());
+        let tree = first.platform_output.accesskit_update.as_ref().unwrap();
+        let ghost = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(hide_name));
+        assert!(ghost.is_none_or(|(_, node)| node.is_disabled()));
+        let clip = first
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == "Search" => {
+                    Some(shape.clip_rect)
+                }
+                _ => None,
+            })
+            .expect("the actual left shelf is moving");
+        assert!(
+            clip.left() >= side.left() && clip.right() <= side.right() + 0.01,
+            "{clip:?} vs {side:?}"
+        );
+
+        draw(&mut app, 0.06, drawer_shortcut());
+        let closing = drawer_edge(&ctx, "sidebar").width();
+        assert!(app.settings.sidebar_visible && closing < side.width());
+        draw(&mut app, 0.07, vec![]);
+        let reversed = drawer_edge(&ctx, "sidebar").width();
+        assert!(
+            reversed > closing && reversed < 330.0,
+            "{closing} on reversal to {reversed}"
+        );
+        for tick in 1..=25 {
+            draw(&mut app, 0.07 + f64::from(tick) / 120.0, vec![]);
+        }
+        let out = draw(&mut app, 0.31, vec![]);
+        assert_eq!(drawer_edge(&ctx, "sidebar").width(), 350.0);
+        assert_eq!(app.settings.sidebar_width, 350.0);
+        assert!(
+            app.settings.sidebar_grid,
+            "grid mode is not a presentation state"
+        );
+        assert_eq!(
+            library_search(out.platform_output.accesskit_update.as_ref().unwrap()),
+            search,
+            "in-place layout retains the same accessibility/focus IDs"
+        );
+
+        draw(&mut app, 0.32, drawer_shortcut());
+        draw(&mut app, 0.35, vec![]);
+        crate::motion::apply(&ctx, true);
+        let hidden = draw(&mut app, 0.36, vec![]);
+        assert!(
+            !hidden
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some("Search Your Library"))
+        );
+        draw(&mut app, 0.37, drawer_shortcut());
+        let opened = draw(&mut app, 0.38, vec![]);
+        assert_eq!(drawer_edge(&ctx, "sidebar").width(), 350.0);
+        assert_eq!(
+            library_search(opened.platform_output.accesskit_update.as_ref().unwrap()),
+            search
+        );
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn library_sidebar_and_activity_yield_when_resized_together() {
+        let (ctx, mut app) = accessible_app("library-dual-resize");
+        app.settings.sidebar_visible = false;
+        app.settings.sidebar_width = 429.0;
+        app.settings.queue_width = 365.0;
+        app.friends = Loadable::Loaded(Vec::new());
+        let draw = |app: &mut App, time, width, events| {
+            library_motion_frame(&ctx, app, time, width, events)
+        };
+        draw(&mut app, 0.00, 1560.0, vec![]);
+        draw(&mut app, 0.01, 1560.0, drawer_shortcut());
+        app.show_friends_panel = true;
+        for (index, width) in [
+            1560.0, 1380.0, 1200.0, 1080.0, 960.0, 900.0, 960.0, 1080.0, 1200.0, 1380.0,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            draw(&mut app, 0.02 + index as f64 / 120.0, width, vec![]);
+            let left = drawer_edge(&ctx, "sidebar");
+            let right = drawer_edge(&ctx, "friends-panel");
+            assert_eq!(left.left(), 0.0);
+            assert_eq!(right.right(), width);
+            assert!(
+                right.left() - left.right() >= 320.0,
+                "{width}: {left:?} {right:?}"
+            );
+            assert_eq!(app.settings.sidebar_width, 429.0);
+            assert_eq!(app.settings.queue_width, 365.0);
+        }
+        draw(&mut app, 0.21, 900.0, vec![]);
+        let compact = draw(&mut app, 0.22, 900.0, vec![]);
+        assert!(drawer_edge(&ctx, "sidebar").width() < 429.0);
+        assert!(drawer_edge(&ctx, "friends-panel").width() < 365.0);
+        let tree = compact.platform_output.accesskit_update.as_ref().unwrap();
+        accessible_node(tree, "Search Your Library", egui::accesskit::Role::Button);
+        draw(&mut app, 0.23, 1560.0, vec![]);
+        assert_eq!(drawer_edge(&ctx, "sidebar").width(), 429.0);
+        assert_eq!(drawer_edge(&ctx, "friends-panel").width(), 365.0);
+
+        // The resizer is still a real egui separator when the slide is over.
+        // A real pointer drag saves the chosen width, unlike the simulated
+        // window resize above.
+        let pointer = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let before = egui::pos2(drawer_edge(&ctx, "sidebar").right(), 510.0);
+        let after = before + egui::vec2(-70.0, 0.0);
+        draw(
+            &mut app,
+            0.24,
+            1560.0,
+            vec![egui::Event::PointerMoved(before)],
+        );
+        draw(&mut app, 0.25, 1560.0, vec![pointer(before, true)]);
+        draw(
+            &mut app,
+            0.26,
+            1560.0,
+            vec![egui::Event::PointerMoved(after)],
+        );
+        draw(&mut app, 0.27, 1560.0, vec![pointer(after, false)]);
+        draw(&mut app, 0.28, 1560.0, vec![]);
+        assert!(
+            (app.settings.sidebar_width - 359.0).abs() < 2.0,
+            "saved width {}",
+            app.settings.sidebar_width
+        );
+        assert!((drawer_edge(&ctx, "sidebar").width() - 359.0).abs() < 2.0);
+        assert_eq!(app.settings.queue_width, 365.0);
+        app.backend.shutdown();
+    }
+
     #[test]
     fn right_drawer_moves_real_content_without_saving_transient_widths() {
         use egui::accesskit::{Action as Accessible, Role};
