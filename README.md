@@ -18,10 +18,15 @@
   saving and lower visualizer limits still apply. Static views don't need a
   permanent 120 Hz timer.
 - The Mac renderer prefers Metal, with OpenGL available as a fallback.
-  Listening activity, Queue and Lyrics share a sliding panel. Rapid toggles
-  can reverse the transition. macOS **Reduce motion** skips it.
+  The Library slides from the left. Listening activity, Queue and Lyrics
+  share a drawer on the right. Click again mid-slide to reverse it. The
+  compact toolbar keeps Search accessible when both sides are open.
+- Cover cards, Play buttons, seek and volume controls and the full-size
+  cover viewer ease in and out without delaying clicks. macOS **Reduce
+  motion** skips the transitions.
 - Library rows prepare their artwork and text on demand. Search results,
   Home and podcast pages avoid copying entire collections every frame.
+  Artwork cleanup copies only the keys of images it needs to discard.
 - Automatic app update checks and installs start **off**. **Settings → About →
   Check for updates** checks [this fork](https://github.com/K0g1/spotifast/releases)
   only. In **Updates**, enable checks alone for notifications, or **Update
@@ -101,9 +106,11 @@ Spotify lyrics without changing players.
    Verify the download against the signed checksums before running it.
 2. Open the disk image and drag **Spotifast Motion.app** to **Applications**.
    Launch it from Applications, not from the disk image.
-3. Sign in using the regular setup below. The fork keeps its own settings,
-   cache and credentials. It won't reuse an upstream sign-in. To go back,
-   quit Motion and launch your existing Spotifast app.
+3. Quit any other copy of Spotifast before the first sign-in and playback
+   setup. The apps use the same local sign-in ports. Motion keeps its own
+   settings, cache and credentials. It won't reuse an upstream sign-in.
+4. To go back, quit Motion and reopen your existing Spotifast app. If both
+   apps are installed, macOS chooses which opens a `spotify:` link.
 
 The project website, installer scripts and package managers referenced in
 upstream documentation distribute **the original app**, not this build.
