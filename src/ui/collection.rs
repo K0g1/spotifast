@@ -339,8 +339,9 @@ pub fn actions_row(
 ) {
     let palette = app.palette;
     let locale = app.locale;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 18.0;
+    let gap = egui::remap_clamp(ui.available_width(), 220.0..=370.0, 6.0..=18.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
         if let Some(uri) = &actions.play_uri {
             let context_here = app.playing_context_uri().as_deref() == Some(uri.as_str());
             let now_playing_here = context_here && app.believed_playing();
@@ -512,6 +513,13 @@ pub fn actions_row(
             });
         }
         if let Some(filter) = filter {
+            // The search icon and Clear use 64 points together. Leave
+            // enough room to type, even beside both panels, and wrap the
+            // field in a tiled window rather than covering More.
+            if ui.available_size_before_wrap().x < 120.0 {
+                ui.end_row();
+            }
+            let width = ui.available_size_before_wrap().x.clamp(96.0, 220.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 widgets::search_field(
                     ui,
@@ -520,7 +528,7 @@ pub fn actions_row(
                     egui::Id::unique(("collection-filter", actions.name)),
                     filter,
                     &gettext(locale, "Filter"),
-                    220.0,
+                    width,
                 );
             });
         }

@@ -7277,6 +7277,88 @@ mod tests {
     }
 
     #[test]
+    fn playlist_filter_clears_more_even_between_two_open_panels() {
+        let (ctx, mut app) = accessible_app("playlist-filter-fit");
+        app.open(Page::Playlist("pl0".into()));
+        app.show_friends_panel = true;
+        let frame = |app: &mut App, width, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 600.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.frame_ui(ui),
+            );
+            output.textures_delta.clear();
+            output.platform_output.accesskit_update.unwrap()
+        };
+        for width in [1440.0, 1080.0, 960.0, 900.0, 840.0, 760.0] {
+            frame(&mut app, width, vec![]);
+            let tree = frame(&mut app, width, vec![]);
+            let panel = |name| {
+                egui::containers::panel::PanelState::load(&ctx, crate::ui::root_panel_id(name))
+                    .unwrap()
+                    .outer_rect
+            };
+            let left = f64::from(panel("sidebar").right());
+            let right = f64::from(panel("friends-panel").left());
+            let bounds = |label: &str| {
+                tree.nodes
+                    .iter()
+                    .filter(|(_, node)| node.label() == Some(label))
+                    .filter_map(|(_, node)| node.bounds())
+                    // The song rows have their own More buttons below this one.
+                    .filter(|bounds| bounds.x0 >= left && bounds.x0 < right)
+                    .min_by(|a, b| a.y0.total_cmp(&b.y0))
+                    .unwrap_or_else(|| panic!("missing {label} at {width}"))
+            };
+            let more = bounds("More");
+            let field = bounds("Filter");
+            // Include the pill, not just the inner text edit.
+            let (start, end) = (field.x0 - 34.0, field.x1 + 30.0);
+            assert!(
+                start >= left && end <= right && end - start >= 120.0,
+                "unusable filter at {width}: {field:?}"
+            );
+            let below = field.y0 - 1.0 >= more.y1;
+            assert!(
+                below || start >= more.x1,
+                "overlap at {width}: {more:?}, {field:?}"
+            );
+            if width >= 900.0 {
+                assert!(!below, "the filter should fit inline at {width}");
+            }
+            if width == 960.0 {
+                let at = egui::pos2(
+                    ((more.x0 + more.x1) / 2.0) as f32,
+                    ((more.y0 + more.y1) / 2.0) as f32,
+                );
+                frame(
+                    &mut app,
+                    width,
+                    pointer_click(at, egui::PointerButton::Primary),
+                );
+                let menu = frame(&mut app, width, vec![]);
+                assert!(
+                    menu.nodes
+                        .iter()
+                        .any(|(_, node)| node.label() == Some("Refresh"))
+                );
+                frame(
+                    &mut app,
+                    width,
+                    pointer_click(egui::pos2(5.0, 5.0), egui::PointerButton::Primary),
+                );
+            }
+        }
+        app.backend.shutdown();
+    }
+
+    #[test]
     fn loading_collections_keep_their_hero_layout() {
         fn playlist(app: &mut App, ui: &mut egui::Ui) {
             crate::ui::collection::playlist(app, ui, "pl1");
