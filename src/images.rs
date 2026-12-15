@@ -71,7 +71,14 @@ pub fn cover_pixels(pixels: f32) -> u32 {
 /// suffix is a URL fragment, so it never reaches the server; [`CoverScaler`]
 /// answers for it.
 pub fn scaled_uri(url: &str, pixels: u32) -> String {
-    format!("{url}{SCALED}{pixels}")
+    use std::fmt::Write as _;
+    // Every visible cover asks for its key on every paint. Reserve once,
+    // including the longest decimal u32, instead of growing after the URL.
+    let mut uri = String::with_capacity(url.len() + SCALED.len() + 10);
+    uri.push_str(url);
+    uri.push_str(SCALED);
+    write!(uri, "{pixels}").expect("writing to a String cannot fail");
+    uri
 }
 
 const SCALED: &str = "#spotifast-px=";
@@ -230,7 +237,9 @@ impl ArtLoader {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             let mut failed: Vec<String> = Vec::new();
-            let mut held: Vec<(String, Instant, usize)> = Vec::new();
+            // The common case is under budget. Borrow keys until the
+            // decision is made; copy only ones needed after unlocking.
+            let mut held = Vec::with_capacity(entries.len());
             for (url, entry) in entries.iter() {
                 let scaled: usize = textures
                     .get(url)
@@ -243,7 +252,7 @@ impl ArtLoader {
                         retained,
                         ..
                     } => {
-                        held.push((url.clone(), *last_used, *retained + scaled));
+                        held.push((url.as_str(), *last_used, *retained + scaled));
                     }
                     Entry::Pending => {}
                 }
@@ -421,6 +430,9 @@ impl ArtLoader {
 fn superseded(textures: &mut HashMap<String, HashMap<String, PaintedCopy>>) -> Vec<String> {
     let mut letting_go = Vec::new();
     for copies in textures.values_mut() {
+        if copies.len() <= 1 {
+            continue;
+        }
         let Some(latest) = copies.values().map(|copy| copy.painted).max() else {
             continue;
         };
@@ -458,7 +470,7 @@ fn nearest<'a>(uris: impl Iterator<Item = &'a str>, pixels: u32) -> Option<&'a s
 /// which is why the budget is generous: being roughly right about which
 /// to drop only matters once there is far more artwork than any window
 /// is showing.
-fn over_budget(mut held: Vec<(String, Instant, usize)>, budget: usize) -> Vec<String> {
+fn over_budget(mut held: Vec<(&str, Instant, usize)>, budget: usize) -> Vec<String> {
     let mut total: usize = held.iter().map(|(_, _, bytes)| bytes).sum();
     if total <= budget {
         return Vec::new();
@@ -470,7 +482,7 @@ fn over_budget(mut held: Vec<(String, Instant, usize)>, budget: usize) -> Vec<St
             break;
         }
         total = total.saturating_sub(bytes);
-        letting_go.push(url);
+        letting_go.push(url.to_owned());
     }
     letting_go
 }
@@ -2539,13 +2551,13 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    fn held(items: &[(&str, u64, usize)]) -> Vec<(String, Instant, usize)> {
+    fn held<'a>(items: &[(&'a str, u64, usize)]) -> Vec<(&'a str, Instant, usize)> {
         let base = Instant::now();
         items
             .iter()
             .map(|(url, age_secs, bytes)| {
                 (
-                    (*url).to_string(),
+                    *url,
                     base - std::time::Duration::from_secs(*age_secs),
                     *bytes,
                 )
@@ -2702,6 +2714,11 @@ mod tests {
         let url = "https://i.scdn.co/image/ab67";
         let uri = scaled_uri(url, 96);
         assert_eq!(parse_scaled(&uri), Some((url, 96)));
+        let unusual = "https://example.com/唱片?a=1#spotifast-px=64";
+        assert_eq!(
+            parse_scaled(&scaled_uri(unusual, u32::MAX)),
+            Some((unusual, u32::MAX))
+        );
         assert_eq!(parse_scaled(url), None, "the source itself is not scaled");
         assert_eq!(parse_scaled("bytes://cover#spotifast-px=96"), None);
         assert_eq!(cover_pixels(44.0), 64);
