@@ -6,7 +6,9 @@ set -euo pipefail
 lab="$(cd "$(dirname "$0")" && pwd)"
 expected="$(cd "$lab" && python3 -B -c 'from trials import MOTION; print(MOTION)')"
 [[ "$(git rev-parse HEAD)" == "$expected" ]]
-command -v dbus-daemon dbus-run-session xvfb-run xauth
+for command_name in dbus-daemon dbus-run-session xvfb-run xauth; do
+    command -v "$command_name"
+done
 cargo fetch --locked --target x86_64-unknown-linux-gnu
 
 # A short runtime path also leaves room for private AF_UNIX socket names.
