@@ -425,6 +425,15 @@ fn sort_menu(app: &mut App, ui: &mut egui::Ui, shelf: Filter, selected: LibraryS
 }
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
+    let beside = if app.show_queue_panel || app.show_lyrics_panel || app.show_friends_panel {
+        theme::SIDE_PANEL_MIN_WIDTH
+    } else {
+        0.0
+    };
+    show_beside(app, ui, beside);
+}
+
+pub(super) fn show_beside(app: &mut App, ui: &mut egui::Ui, beside: f32) {
     let palette = app.palette;
     let expanded_art = has_expanded_art(app);
     let floating_art = app.settings.sidebar_grid && expanded_art;
@@ -433,11 +442,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let top = 12
         + theme::titlebar_inset(ui.ctx()) as i8
         + super::linux_left_controls_inset(ui.ctx()) as i8;
-    let beside = if app.show_queue_panel || app.show_lyrics_panel || app.show_friends_panel {
-        theme::SIDE_PANEL_MIN_WIDTH
-    } else {
-        0.0
-    };
     let fit = super::yielding_panel(
         ui,
         "sidebar",

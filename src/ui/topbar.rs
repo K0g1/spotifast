@@ -176,7 +176,13 @@ fn nav_button(
         } else {
             egui::Color32::from_black_alpha(20)
         };
-        ui.painter().circle_filled(rect.center(), 16.0, fill);
+        let scale = if enabled {
+            theme::disc_scale(ui, &response)
+        } else {
+            1.0
+        };
+        ui.painter()
+            .circle_filled(rect.center(), 16.0 * scale, fill);
         let color = if !enabled {
             palette.dim
         } else if response.hovered() || response.has_focus() {
@@ -198,12 +204,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let locale = app.locale;
     let width = ui.available_width();
-    let mut window_controls = super::window_controls_reservation(
-        ui.ctx(),
-        app.show_queue_panel || app.show_friends_panel,
-        app.show_lyrics_panel,
-        width,
-    );
+    // During a slide the caption buttons can span the page and the
+    // right panel. Leave room for the part still over the page.
+    let mut footprint = fastframe_titlebar::footprint(ui.ctx(), theme::CUSTOM_TOP_BAR_HEIGHT);
+    let beside = (ui.ctx().content_rect().right() - ui.max_rect().right()).max(0.0);
+    footprint.right = (footprint.right - beside).max(0.0);
+    let mut window_controls = super::controls_reservation(footprint, false, false, width);
     if !app.settings.sidebar_visible {
         window_controls.topbar_top = window_controls
             .topbar_top

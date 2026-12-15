@@ -835,6 +835,64 @@ pub fn circle_button_in_cell(
     )
 }
 
+/// One pointer, one active disc. Avoid keeping animation state for every
+/// cover that ever passed through the viewport.
+#[derive(Clone, Copy)]
+struct DiscLift {
+    id: egui::Id,
+    from: f32,
+    to: f32,
+    start: f64,
+}
+
+pub(crate) fn disc_scale(ui: &egui::Ui, response: &Response) -> f32 {
+    let target = if response.is_pointer_button_down_on() {
+        0.96
+    } else if response.hovered() {
+        1.05
+    } else {
+        1.0
+    };
+    let key = egui::Id::unique("active-control-disc");
+    let old = ui
+        .data(|data| data.get_temp::<DiscLift>(key))
+        .filter(|lift| lift.id == response.id);
+    if target == 1.0 && old.is_none() {
+        return 1.0;
+    }
+    let (now, hidden) = ui.input(|i| (i.time, i.viewport().visible() == Some(false)));
+    if hidden || crate::motion::reduced(ui.ctx()) {
+        if old.is_some() {
+            ui.data_mut(|data| data.remove::<DiscLift>(key));
+        }
+        return target;
+    }
+    let scale = old.map_or(1.0, |lift| {
+        let seconds = if lift.to < 1.0 { 0.055 } else { 0.105 };
+        let t = ((now - lift.start) / seconds).clamp(0.0, 1.0) as f32;
+        lift.to + (lift.from - lift.to) * (1.0 - t).powi(3)
+    });
+    if old.is_none_or(|lift| lift.to != target) {
+        ui.data_mut(|data| {
+            data.insert_temp(
+                key,
+                DiscLift {
+                    id: response.id,
+                    from: scale,
+                    to: target,
+                    start: now,
+                },
+            )
+        });
+    }
+    if scale != target {
+        ui.ctx().request_repaint();
+    } else if target == 1.0 {
+        ui.data_mut(|data| data.remove::<DiscLift>(key));
+    }
+    scale
+}
+
 /// Names and paints a circle button at `rect`, sensed by `response`.
 #[allow(
     clippy::too_many_arguments,
@@ -855,8 +913,8 @@ fn paint_circle_button(
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), tooltip));
     if ui.is_rect_visible(rect) {
         let hovered = response.hovered();
-        let grow = if hovered { 1.05 } else { 1.0 };
-        let radius = diameter / 2.0 * grow;
+        // Animate the vector disc, not the hit box or SVG raster size.
+        let radius = diameter / 2.0 * disc_scale(ui, &response);
         let fill = if hovered { fill_hover } else { fill };
         ui.painter().circle_filled(rect.center(), radius, fill);
         let icon_size = diameter * 0.46;
@@ -1242,6 +1300,55 @@ pub(crate) mod tests {
             assert_eq!(&got[..], expected, "pixel {x},{y}");
         }
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn circular_controls_ease_without_changing_their_hit_area() {
+        let ctx = egui::Context::default();
+        let cell = Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(36.0, 36.0));
+        let frame = |time, pointer, press: Option<bool>| {
+            let mut events = vec![egui::Event::PointerMoved(pointer)];
+            if let Some(pressed) = press {
+                events.push(egui::Event::PointerButton {
+                    pos: pointer,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let mut scale = 0.0;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let disc =
+                        ui.interact(cell, egui::Id::unique("play-lift-test"), Sense::click());
+                    assert_eq!(disc.rect, cell);
+                    scale = disc_scale(ui, &disc);
+                },
+            );
+            out.textures_delta.clear();
+            scale
+        };
+        let here = cell.center();
+        let away = egui::pos2(100.0, 100.0);
+        assert_eq!(frame(0.0, away, None), 1.0);
+        frame(0.01, here, None);
+        let growing = frame(0.03, here, None);
+        assert!(growing > 1.0 && growing < 1.05, "{growing}");
+        assert_eq!(frame(0.12, here, None), 1.05);
+        frame(0.13, here, Some(true));
+        let pressing = frame(0.15, here, None);
+        assert!(pressing > 0.96 && pressing < 1.05, "{pressing}");
+        assert_eq!(frame(0.20, here, None), 0.96);
+        frame(0.21, here, Some(false));
+        assert_eq!(frame(0.35, here, None), 1.05);
+        crate::motion::apply(&ctx, true);
+        assert_eq!(frame(0.36, away, None), 1.0);
+        assert_eq!(frame(0.37, here, None), 1.05);
     }
 
     /// A button placed in its cell (`icon_button_in_cell`,

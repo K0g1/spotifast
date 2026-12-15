@@ -1,12 +1,12 @@
 //! What friends are listening to, in the right panel.
 
-use egui::{Frame, Margin, Sense, Vec2};
+use egui::{Rect, Sense, UiBuilder, Vec2};
 
 use crate::app::App;
 use crate::i18n::gettext;
 use crate::model::{Action, Loadable, Page};
 use crate::session_reads::FriendActivity;
-use crate::theme::{self, Icon, Palette};
+use crate::theme::{self, Icon};
 
 use super::widgets;
 
@@ -15,76 +15,50 @@ const ROW_GAP: f32 = 18.0;
 /// The header's title starts this far in, and the close button's glyph
 /// ends this far from the right (`theme::icon_button` pads it by half of
 /// `ICON_BUTTON_PAD`).
-const TITLE_INSET: i8 = 4;
-const CLOSE_GLYPH_INSET: i8 = 6;
+const TITLE_INSET: f32 = 4.0;
+const CLOSE_GLYPH_INSET: f32 = 6.0;
+const LINE_GAP: f32 = 3.0;
 
+#[cfg(test)]
 pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
+    super::drawer::standalone(app, ui, super::drawer::View::Activity);
+}
+
+pub(super) fn drawer(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let locale = app.locale;
-    let fit = super::yielding_panel(
+    let mut close = false;
+    egui::Sides::new().shrink_left().show(
         ui,
-        "friends-panel",
-        theme::SIDE_PANEL_MIN_WIDTH..=560.0,
-        app.settings.queue_width,
-        ui.available_width() - super::topbar::least_width(ui.ctx()),
+        |ui| {
+            ui.add_space(4.0);
+            theme::text(
+                ui,
+                gettext(locale, "Listening activity"),
+                theme::bold(16.0),
+                palette.text,
+            );
+        },
+        |ui| {
+            close = theme::icon_button(
+                ui,
+                Icon::X,
+                18.0,
+                palette.secondary,
+                palette.text,
+                &gettext(locale, "Close"),
+            )
+            .clicked();
+        },
     );
-    let panel = egui::Panel::right("friends-panel")
-        .resizable(true)
-        .default_size(app.settings.queue_width)
-        .size_range(fit.range.clone())
-        .show_separator_line(false)
-        .frame(
-            Frame::new()
-                .fill(palette.panel)
-                .inner_margin(Margin::symmetric(12, 12)),
-        );
-    let response = panel.show(ui, |ui| {
-        // The panel sits where the Queue would, under the same controls.
-        let window_controls =
-            super::window_controls_reservation(ui.ctx(), true, false, ui.available_width());
-        ui.add_space(window_controls.queue_top);
-        let mut close = false;
-        egui::Sides::new().shrink_left().show(
-            ui,
-            |ui| {
-                ui.add_space(4.0);
-                theme::text(
-                    ui,
-                    gettext(locale, "Listening activity"),
-                    theme::bold(16.0),
-                    palette.text,
-                );
-            },
-            |ui| {
-                close = theme::icon_button(
-                    ui,
-                    Icon::X,
-                    18.0,
-                    palette.secondary,
-                    palette.text,
-                    &gettext(locale, "Close"),
-                )
-                .clicked();
-            },
-        );
-        if close {
-            app.actions.push(Action::ToggleFriendsPanel);
-        }
-        ui.add_space(12.0);
-        egui::ScrollArea::vertical()
-            .id_salt("friends-panel-scroll")
-            .auto_shrink([false, false])
-            .show(ui, |ui| contents(app, ui));
-    });
-    // The Listening activity panel shares the Queue panel's width, so switching
-    // between the two never moves the page.
-    let width = response.response.rect.width();
-    if (width - app.settings.queue_width).abs() > 1.0
-        && super::panel_width_chosen(ui, "friends-panel", &fit)
-    {
-        app.settings.queue_width = width;
-        app.actions.push(Action::SettingsChanged);
+    if close {
+        app.actions.push(Action::ToggleFriendsPanel);
     }
+    ui.add_space(12.0);
+    egui::ScrollArea::vertical()
+        .id_salt("friends-panel-scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| contents(app, ui));
 }
 
 fn contents(app: &mut App, ui: &mut egui::Ui) {
@@ -134,24 +108,58 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
         ),
         Loadable::Loaded(friends) => {
             let now = jiff::Timestamp::now();
+            let playing = app.now_playing();
+            let (title, line, dot) = ui.fonts_mut(|fonts| {
+                (
+                    fonts.row_height(&theme::semibold(13.5)),
+                    fonts.row_height(&line_font()),
+                    fonts
+                        .layout_no_wrap("•".into(), line_font(), palette.secondary)
+                        .size()
+                        .x,
+                )
+            });
             let mut picked = None;
-            for friend in friends {
-                // Lined up with the header: the title's left edge and the
-                // close button's glyph on the right.
-                let inset = Frame::new().inner_margin(Margin {
-                    left: TITLE_INSET,
-                    right: CLOSE_GLYPH_INSET,
-                    top: 0,
-                    bottom: 0,
-                });
-                picked = picked.or(inset
-                    .show(ui, |ui| row(app, ui, &palette, friend, now))
-                    .inner);
+            // Names and songs are single lines. A context adds one more.
+            // Keep a neighbour for Tab navigation, but skip shaping text,
+            // formatting dates and touching art for the rest of the feed.
+            let clip = ui
+                .clip_rect()
+                .expand2(egui::vec2(0.0, title + 2.0 * line + ROW_GAP));
+            for (index, friend) in friends.iter().enumerate() {
+                let context = friend.context_name.is_some() || liked_songs(friend);
+                let lines = if context { 2.0 } else { 1.0 };
+                let height = AVATAR.max(title + lines * (line + LINE_GAP));
+                let mut rect =
+                    Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), height));
+                ui.advance_cursor_after_rect(rect);
                 ui.add_space(ROW_GAP);
+                if !rect.intersects(clip) {
+                    continue;
+                }
+                rect.min.x += TITLE_INSET;
+                rect.max.x -= CLOSE_GLYPH_INSET;
+                let mut child = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(rect)
+                        .scope_id(ui.scope_id().with(("friend", index, &friend.user_uri))),
+                );
+                let playing_here = playing
+                    .as_ref()
+                    .filter(|track| track.uri == friend.track_uri)
+                    .map(|track| track.playing);
+                picked = picked.or(row(app, &mut child, friend, now, playing_here, line, dot));
             }
             app.actions.extend(picked);
         }
     }
+}
+
+fn liked_songs(friend: &FriendActivity) -> bool {
+    friend
+        .context_uri
+        .as_deref()
+        .is_some_and(|uri| uri.ends_with(":collection"))
 }
 
 /// A friend's avatar beside their name, the song, and where it plays from.
@@ -162,16 +170,14 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
 fn row(
     app: &App,
     ui: &mut egui::Ui,
-    palette: &Palette,
     friend: &FriendActivity,
     now: jiff::Timestamp,
+    playing_here: Option<bool>,
+    line: f32,
+    dot: f32,
 ) -> Option<Action> {
     let mut action = None;
-    // Whether this song is the one here, and if so whether it plays.
-    let playing_here = app
-        .now_playing()
-        .filter(|now| now.uri == friend.track_uri)
-        .map(|now| now.playing);
+    let palette = &app.palette;
     ui.horizontal_top(|ui| {
         let (rect, response) = ui.allocate_exact_size(Vec2::splat(AVATAR), Sense::click());
         if ui.is_rect_visible(rect) {
@@ -226,7 +232,7 @@ fn row(
         ui.add_space(4.0);
         ui.vertical(|ui| {
             // Lines as tall as their text, not as a button.
-            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.spacing_mut().item_spacing.y = LINE_GAP;
             ui.spacing_mut().interact_size.y = 0.0;
             egui::Sides::new().shrink_left().show(
                 ui,
@@ -243,18 +249,11 @@ fn row(
                     }
                 },
             );
-            let line = ui.fonts_mut(|fonts| fonts.row_height(&line_font()));
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 // The song gives way to its artist only as far as half the
                 // line, so both stay readable and neither widens the panel.
                 let width = ui.available_width();
-                let dot = ui.fonts_mut(|fonts| {
-                    fonts
-                        .layout_no_wrap("•".into(), line_font(), palette.secondary)
-                        .size()
-                        .x
-                });
                 let artist = if friend.artist_name.is_empty() {
                     0.0
                 } else {
@@ -299,13 +298,8 @@ fn row(
             });
             let uri = friend.context_uri.as_deref();
             // A friend's Liked Songs has no page here: ours is not theirs.
-            let liked = uri.is_some_and(|uri| uri.ends_with(":collection"));
-            let name = if liked {
-                Some(gettext(app.locale, "Liked Songs").to_string())
-            } else {
-                friend.context_name.clone()
-            };
-            if let Some(name) = name {
+            let liked = liked_songs(friend).then(|| gettext(app.locale, "Liked Songs"));
+            if let Some(name) = liked.as_deref().or(friend.context_name.as_deref()) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
                     let icon = match uri.and_then(crate::util::uri_kind) {
@@ -324,7 +318,7 @@ fn row(
                     } else {
                         uri
                     };
-                    let context = link(ui, &name, target, palette.secondary);
+                    let context = link(ui, name, target, palette.secondary);
                     action = action.take().or(context);
                 });
             }

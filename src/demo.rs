@@ -2101,6 +2101,161 @@ mod tests {
         (ctx, app)
     }
 
+    #[test]
+    fn right_drawer_moves_real_content_without_saving_transient_widths() {
+        use egui::accesskit::{Action as Accessible, Role};
+        let (ctx, mut app) = accessible_app("drawer-slide");
+        app.settings.queue_width = 400.0;
+        app.settings.lyrics_width = 480.0;
+        app.friends = Loadable::Loaded(Vec::new());
+        let draw = |app: &mut App, time: f64, width: f32, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 800.0),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.frame_ui(ui),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let edge = |id| {
+            egui::containers::panel::PanelState::load(&ctx, crate::ui::root_panel_id(id))
+                .expect("drawer rendered")
+                .outer_rect
+        };
+        let click = |out: &egui::FullOutput, name| {
+            let tree = out.platform_output.accesskit_update.as_ref().unwrap();
+            vec![accessible_action(
+                accessible_node(tree, name, Role::Button),
+                Accessible::Click,
+                None,
+            )]
+        };
+        let wide = 1500.0;
+        let _ = draw(&mut app, 0.0, wide, vec![]);
+        let out = draw(&mut app, 0.02, wide, vec![]);
+        let _ = draw(&mut app, 0.03, wide, click(&out, "Listening activity"));
+        assert!(app.show_friends_panel);
+        let mut previous = 0.0;
+        for tick in 1..=24 {
+            let out = draw(&mut app, 0.03 + f64::from(tick) / 120.0, wide, vec![]);
+            let right = edge("friends-panel");
+            assert!(right.width() >= previous && right.width() <= 400.1);
+            assert_eq!(right.right(), wide);
+            assert_eq!(right.bottom(), edge("player-bar").top());
+            assert_eq!(app.settings.queue_width, 400.0);
+            if tick == 6 {
+                assert!(right.width() > 50.0 && right.width() < 350.0);
+                let (title, clip) = out
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(text) if text.galley.job.text == "Listening activity" => {
+                            Some((text, s.clip_rect))
+                        }
+                        _ => None,
+                    })
+                    .expect("the actual panel heading is moving");
+                assert!((title.pos.x - right.left() - 16.0).abs() < 2.0);
+                assert!(clip.left() >= right.left() && clip.right() <= wide);
+            }
+            previous = right.width();
+        }
+        assert_eq!(previous, 400.0);
+        let out = draw(&mut app, 0.25, wide, vec![]);
+        let _ = draw(&mut app, 0.26, wide, click(&out, "Queue"));
+        assert!(app.show_queue_panel && !app.show_friends_panel);
+        let _ = draw(&mut app, 0.27, wide, vec![]);
+        let out = draw(&mut app, 0.32, wide, vec![]);
+        assert_eq!(edge("queue-panel").width(), 400.0);
+        let _ = draw(&mut app, 0.43, wide, click(&out, "Lyrics"));
+        assert!(app.show_lyrics_panel && !app.show_queue_panel);
+        let _ = draw(&mut app, 0.44, wide, vec![]);
+        let _ = draw(&mut app, 0.49, wide, vec![]);
+        assert!((400.0..480.0).contains(&edge("lyrics-panel").width()));
+        let out = draw(&mut app, 0.62, wide, vec![]);
+        assert_eq!(edge("lyrics-panel").width(), 480.0);
+        let _ = draw(&mut app, 0.63, wide, click(&out, "Close"));
+        assert!(!app.show_lyrics_panel);
+        let _ = draw(&mut app, 0.64, wide, vec![]);
+        let _ = draw(&mut app, 0.69, wide, vec![]);
+        assert!((1.0..470.0).contains(&edge("lyrics-panel").width()));
+        crate::motion::apply(&ctx, true);
+        app.show_queue_panel = true;
+        let _ = draw(&mut app, 0.70, wide, vec![]);
+        assert_eq!(edge("queue-panel").width(), 400.0);
+        let _ = draw(&mut app, 0.72, 1020.0, vec![]);
+        assert!(edge("queue-panel").width() < 400.0);
+        assert_eq!(app.settings.queue_width, 400.0);
+        assert_eq!(app.settings.lyrics_width, 480.0);
+        app.backend.shutdown();
+    }
+
+    #[cfg(feature = "demo")]
+    #[test]
+    fn right_drawer_activity_skips_offscreen_rows_but_keeps_the_last_row_reachable() {
+        let (ctx, mut app) = accessible_app("drawer-activity");
+        let friends: Vec<_> = demo_friends()
+            .into_iter()
+            .cycle()
+            .take(100)
+            .enumerate()
+            .map(|(i, mut friend)| {
+                friend.user_name = format!("Listener {i}");
+                friend.track_name = format!("Song {i}");
+                friend.user_uri = format!("spotify:user:{i}");
+                friend
+            })
+            .collect();
+        app.friends = Loadable::Loaded(friends);
+        app.show_friends_panel = true;
+        let rows = |tree: &egui::accesskit::TreeUpdate| {
+            tree.nodes
+                .iter()
+                .filter(|(_, node)| {
+                    node.role() == egui::accesskit::Role::Link
+                        && node.label().is_some_and(|label| label.starts_with("Song "))
+                })
+                .map(|(_, node)| node.label().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let _ = accessible_frame(&ctx, &mut app, vec![]);
+        let first = rows(&accessible_frame(&ctx, &mut app, vec![]));
+        assert!(
+            first.len() < 20 && first.contains(&"Song 0".to_string()),
+            "{first:?}"
+        );
+        let _ = accessible_frame(
+            &ctx,
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(1150.0, 410.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -12_000.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                },
+            ],
+        );
+        for _ in 0..14 {
+            let _ = accessible_frame(&ctx, &mut app, vec![]);
+        }
+        let last = rows(&accessible_frame(&ctx, &mut app, vec![]));
+        assert!(
+            last.len() < 20 && last.contains(&"Song 99".to_string()),
+            "{last:?}"
+        );
+        app.backend.shutdown();
+    }
+
     /// #576: the Library heading never runs under the header's buttons. It
     /// shrinks a little for a long translation and gives way entirely in
     /// the narrowest sidebar, but stays where there is room.
@@ -9212,17 +9367,20 @@ mod tests {
         app.lyrics = Loadable::Loaded(Some(sample_lyrics()));
         app.lyrics_following = false;
 
-        let input = egui::RawInput {
+        let mut input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(1280.0, 800.0),
             )),
             ..Default::default()
         };
-        let drawn = |app: &mut App| {
+        let mut now = 0.0;
+        let mut drawn = |app: &mut App| {
             let mut placed = Vec::new();
-            // A panel applies its requested width after the first frame.
-            for _ in 0..2 {
+            // Check settled headers, not the first clipped slice of a slide.
+            for elapsed in [1.0 / 60.0, 0.25] {
+                now += elapsed;
+                input.time = Some(now);
                 placed.clear();
                 let mut output = ctx.run_ui(input.clone(), |ui| app.frame_ui(ui));
                 output.textures_delta.clear();
@@ -13428,6 +13586,7 @@ mod tests {
                 for &width in widths {
                     let narrowest = width == widths[0];
                     let mut draw = || {
+                        let mut field = None;
                         let mut output = ctx.run_ui(
                             egui::RawInput {
                                 screen_rect: Some(egui::Rect::from_min_size(
@@ -13436,17 +13595,27 @@ mod tests {
                                 )),
                                 ..Default::default()
                             },
-                            |ui| app.frame_ui(ui),
+                            |ui| {
+                                app.frame_ui(ui);
+                                // After run_ui returns egui swaps its pass buffers;
+                                // read_response can then be a frame behind the tree.
+                                // During a slide compare positions from the same pass.
+                                field = ctx.read_response(egui::Id::unique("global-search"));
+                            },
                         );
                         output.textures_delta.clear();
-                        output
+                        let tree = output
                             .platform_output
                             .accesskit_update
-                            .expect("screen-reader tree")
+                            .expect("screen-reader tree");
+                        (
+                            tree,
+                            field.expect("the search field").rect.right() + FIELD_RIGHT_INSET,
+                        )
                     };
                     // The first frame settles the new window size.
                     draw();
-                    let tree = draw();
+                    let (tree, field) = draw();
                     let badge = |label: &str| {
                         tree.nodes
                             .iter()
@@ -13457,12 +13626,6 @@ mod tests {
                             .and_then(|(_, node)| node.bounds())
                             .map(|bounds| bounds.x0 as f32)
                     };
-                    let field = ctx
-                        .read_response(egui::Id::unique("global-search"))
-                        .expect("the search field")
-                        .rect
-                        .right()
-                        + FIELD_RIGHT_INSET;
                     // Collapsed to an icon a badge keeps its label for a screen
                     // reader, so it is found at every width.
                     let device = badge("Playing on").expect("the device badge");
