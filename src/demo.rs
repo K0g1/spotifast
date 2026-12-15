@@ -13934,9 +13934,6 @@ mod tests {
     fn the_top_bar_badges_never_cover_the_search_field() {
         use crate::updates::{DownloadState, Installation, Kind, Prepared};
         use egui::accesskit::{Action as AccessibleAction, Role};
-        // `widgets::search_field` insets its text this far from the pill's
-        // right edge, so the pill reaches past the rect the field reports.
-        const FIELD_RIGHT_INSET: f32 = 30.0;
         let (ctx, mut app) = accessible_app("topbar-badges");
         app.open(Page::Playlist("pl1".into()));
         for panel in [None, Some("queue"), Some("lyrics")] {
@@ -13994,10 +13991,13 @@ mod tests {
                             },
                             |ui| {
                                 app.frame_ui(ui);
-                                // After run_ui returns egui swaps its pass buffers;
-                                // read_response can then be a frame behind the tree.
-                                // During a slide compare positions from the same pass.
-                                field = ctx.read_response(egui::Id::unique("global-search"));
+                                // Compare the actual painted pill, not the
+                                // inset text editor, to this pass's badge bounds.
+                                field = ctx.data(|data| {
+                                    data.get_temp::<egui::Rect>(
+                                        egui::Id::unique("global-search").with("search-pill-rect"),
+                                    )
+                                });
                             },
                         );
                         output.textures_delta.clear();
@@ -14005,10 +14005,7 @@ mod tests {
                             .platform_output
                             .accesskit_update
                             .expect("screen-reader tree");
-                        (
-                            tree,
-                            field.expect("the search field").rect.right() + FIELD_RIGHT_INSET,
-                        )
+                        (tree, field.expect("the painted search pill").right())
                     };
                     // The first frame settles the new window size.
                     draw();
