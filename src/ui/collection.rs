@@ -51,8 +51,14 @@ pub(super) struct HeroImages<'a> {
     pub align_thumbnail: bool,
 }
 
-/// The larger of the hero's two cover sizes.
+/// Scale the cover through the old 720-point breakpoint instead of moving
+/// the transport and every track by 52 points in a single frame.
 const HERO_ART: f32 = 212.0;
+const COMPACT_ART: f32 = 160.0;
+
+fn hero_size(width: f32) -> f32 {
+    egui::remap_clamp(width, 560.0..=880.0, COMPACT_ART..=HERO_ART)
+}
 
 /// The artwork widths a page header asks for on this display: its own
 /// cover, and the card's, which the page was likely opened from and so is
@@ -104,11 +110,7 @@ pub(super) fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
         .thumbnail
         .and_then(|uri| app.softened_covers.texture(ui.ctx(), &art, uri));
     ui.add_space(12.0);
-    let cover_size = if ui.available_width() > 720.0 {
-        HERO_ART
-    } else {
-        160.0
-    };
+    let cover_size = hero_size(ui.available_width());
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 24.0;
         // Clicking the cover shows it enlarged (#586).
@@ -148,6 +150,8 @@ pub(super) fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
                 &palette,
                 widgets::CoverSources {
                     requested: hero.images.image,
+                    // Keep just the two existing texture sizes during a slide.
+                    copy_extent: (cover_size > COMPACT_ART).then_some(HERO_ART),
                     previous: hero.images.previous,
                     softened: softened.as_ref(),
                     thumbnail: hero.images.thumbnail,
@@ -165,18 +169,21 @@ pub(super) fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
             ui.spacing_mut().item_spacing.y = 6.0;
             ui.add_space(cover_size * 0.08);
             theme::text(ui, hero.kind.as_ref(), theme::medium(12.5), palette.text);
-            let mut size = if cover_size > 200.0 { 56.0 } else { 40.0 };
-            loop {
-                let galley = ui.painter().layout_no_wrap(
-                    hero.title.to_string(),
-                    theme::bold(size),
-                    palette.text,
-                );
-                if galley.size().x <= width || size <= 22.0 {
-                    break;
-                }
-                size -= 6.0;
-            }
+            // A few native sizes keep glyphs crisp without filling the atlas
+            // with a different font for every fractional width.
+            let cap = egui::remap_clamp(cover_size, COMPACT_ART..=HERO_ART, 40.0..=56.0);
+            let size = [56.0, 52.0, 48.0, 44.0, 40.0, 34.0, 28.0]
+                .into_iter()
+                .find(|&size| {
+                    size <= cap
+                        && ui
+                            .painter()
+                            .layout_no_wrap(hero.title.to_string(), theme::bold(size), palette.text)
+                            .size()
+                            .x
+                            <= width
+                })
+                .unwrap_or(22.0);
             theme::text(ui, hero.title, theme::bold(size), palette.text);
             if let Some(description) = &hero.description
                 && !description.is_empty()
@@ -3995,6 +4002,16 @@ mod tests {
             other_adders(Some("spotify"), &people, "kasia"),
             vec!["kasia", "sam"]
         );
+    }
+
+    #[test]
+    fn hero_moves_continuously_at_the_old_breakpoint() {
+        assert_eq!(hero_size(460.0), 160.0);
+        assert_eq!(hero_size(920.0), 212.0);
+        for width in 450..920 {
+            let growth = hero_size(width as f32 + 1.0) - hero_size(width as f32);
+            assert!((0.0..=0.17).contains(&growth));
+        }
     }
 
     #[test]

@@ -256,9 +256,10 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
             );
             return;
         }
-        Loadable::Loaded(Some(lyrics)) => lyrics.clone(),
+        Loadable::Loaded(Some(lyrics)) => lyrics,
     };
 
+    let light_up = crate::motion::seconds(ui.ctx(), LIGHT_UP_SECONDS);
     let active = lyrics.active_line(now.position_ms);
     let follow = app.lyrics_following && app.lyrics_line_shown != Some(active);
     // The line being sung is bold and in the accent colour; every other
@@ -291,7 +292,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
                 let lit = ui.ctx().animate_bool_with_time(
                     egui::Id::unique("lyric-line").with(index),
                     is_active,
-                    crate::motion::seconds(ui.ctx(), LIGHT_UP_SECONDS),
+                    light_up,
                 );
                 let color = blend(quiet, palette.accent, lit);
                 let font = if lit > 0.5 {
@@ -971,9 +972,10 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
             );
             return;
         }
-        Loadable::Loaded(Some(lyrics)) => lyrics.clone(),
+        Loadable::Loaded(Some(lyrics)) => lyrics,
     };
 
+    let light_up = crate::motion::seconds(ui.ctx(), 0.3);
     let active = lyrics.active_line(now.position_ms);
     // A Follow click resets the remembered line after drawing. Other frames
     // record the shown line before any line-click action restores following.
@@ -1038,7 +1040,7 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
                 let lit = ui.ctx().animate_bool_with_time(
                     egui::Id::unique("lyric-line").with(("fullscreen", &now.uri, index)),
                     is_active,
-                    crate::motion::seconds(ui.ctx(), 0.3),
+                    light_up,
                 );
                 let color = if lyrics.synced {
                     blend(quiet, app.palette.accent, lit)

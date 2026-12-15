@@ -39,6 +39,9 @@ pub fn cover(
 #[derive(Default)]
 pub(super) struct CoverSources<'a> {
     pub requested: Option<&'a str>,
+    /// An animated cover can scale a stable texture instead of requesting
+    /// another copy as it passes through each intermediate size.
+    pub copy_extent: Option<f32>,
     pub previous: Option<&'a str>,
     pub softened: Option<&'a egui::TextureHandle>,
     pub thumbnail: Option<&'a str>,
@@ -83,7 +86,12 @@ pub(super) fn paint_cover_with_thumbnail(
         return;
     }
     let corner = CornerRadius::same(radius.min(127.0) as u8);
-    let at = |url| CoverAt { url, rect, corner };
+    let at = |url| CoverAt {
+        url,
+        rect,
+        corner,
+        copy_extent: sources.copy_extent,
+    };
     // A copy at this size, or while it is made, the nearest copy of the
     // same artwork already on the GPU.
     let loaded = sources.requested.is_some_and(|url| {
@@ -127,6 +135,7 @@ struct CoverAt<'a> {
     url: &'a str,
     rect: Rect,
     corner: CornerRadius,
+    copy_extent: Option<f32>,
 }
 
 /// Paints `cover`'s artwork only if it needs no wait on the network: a
@@ -248,12 +257,22 @@ fn paint_cover_url(
     art: Option<&crate::images::ArtLoader>,
     shift_thumbnail: bool,
 ) -> bool {
-    let CoverAt { url, rect, corner } = cover;
+    let CoverAt {
+        url,
+        rect,
+        corner,
+        copy_extent,
+    } = cover;
     if let Some(art) = art {
         art.touch(url);
     }
-    let scaled = (url.starts_with("https://") || url.starts_with("http://"))
-        .then(|| crate::images::scaled_uri(url, cover_copy_pixels(ui, rect)));
+    let scaled = (url.starts_with("https://") || url.starts_with("http://")).then(|| {
+        let pixels = copy_extent.map_or_else(
+            || cover_copy_pixels(ui, rect),
+            |extent| crate::images::cover_pixels(extent * ui.ctx().pixels_per_point()),
+        );
+        crate::images::scaled_uri(url, pixels)
+    });
     let uri = scaled.as_deref().unwrap_or(url);
     let image = egui::Image::new(uri)
         .texture_options(crate::images::COVER_TEXTURE)
