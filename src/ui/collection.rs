@@ -226,6 +226,7 @@ pub(super) fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
             }
             let compact = width < 170.0;
             let mut byline = |ui: &mut egui::Ui, index, text: &str, page: &Option<Page>| {
+                let mut divider = None;
                 if index == 0
                     && let Some(avatar) = &hero.avatar
                 {
@@ -245,7 +246,7 @@ pub(super) fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
                         Some(&art),
                     );
                 } else if index != 0 && !compact {
-                    theme::text(ui, "•", theme::regular(13.5), palette.secondary);
+                    divider = byline_divider(ui, palette.secondary);
                 }
                 let response = match page {
                     Some(page) => {
@@ -257,6 +258,11 @@ pub(super) fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
                     }
                     None => theme::text(ui, text, theme::regular(13.5), palette.secondary),
                 };
+                if let Some((rect, dot)) = divider
+                    && rect.y_range().contains(response.rect.center().y)
+                {
+                    ui.painter().galley(rect.min, dot, palette.secondary);
+                }
                 if let Some((at, tooltip)) = &hero.byline_tooltip
                     && *at == index
                 {
@@ -293,6 +299,22 @@ pub(super) fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
         });
     }
     ui.add_space(20.0);
+}
+
+/// Reserve the normal separator slot, then paint it only if the following
+/// item actually stayed on this line. Measuring the whole label twice during
+/// a drawer resize would be wasteful, especially for bidirectional text.
+fn byline_divider(ui: &mut egui::Ui, color: egui::Color32) -> Option<(Rect, Arc<egui::Galley>)> {
+    let dot = ui
+        .painter()
+        .layout_no_wrap("•".into(), theme::regular(13.5), color);
+    if ui.available_size_before_wrap().x < dot.size().x + ui.spacing().item_spacing.x {
+        ui.end_row();
+        ui.skip_ahead_auto_ids(1);
+        return None;
+    }
+    let (rect, _) = ui.allocate_exact_size(dot.size(), Sense::hover());
+    Some((rect, dot))
 }
 
 /// A description on one line, its links clickable as in Spotify: a Spotify
@@ -4069,6 +4091,31 @@ mod tests {
             other_adders(Some("spotify"), &people, "kasia"),
             vec!["kasia", "sam"]
         );
+    }
+
+    #[test]
+    fn byline_dots_do_not_dangle_when_the_song_count_wraps() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let color = egui::Color32::WHITE;
+        for (room, expected) in [(2.0, false), (34.0, false), (260.0, true)] {
+            let mut visible = None;
+            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_width(320.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.add_space(320.0 - room);
+                    let slot = byline_divider(ui, color);
+                    let count =
+                        theme::text(ui, "30 songs, 2 hr 27 min", theme::regular(13.5), color);
+                    visible =
+                        Some(slot.is_some_and(|(rect, _)| {
+                            rect.y_range().contains(count.rect.center().y)
+                        }));
+                });
+            });
+            assert_eq!(visible, Some(expected), "remaining space: {room}");
+        }
     }
 
     #[test]
