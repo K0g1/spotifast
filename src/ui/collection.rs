@@ -4100,7 +4100,7 @@ mod tests {
         let color = egui::Color32::WHITE;
         for (room, expected) in [(2.0, false), (34.0, false), (260.0, true)] {
             let mut visible = None;
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 ui.set_width(320.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
@@ -4114,6 +4114,7 @@ mod tests {
                         }));
                 });
             });
+            output.textures_delta.clear();
             assert_eq!(visible, Some(expected), "remaining space: {room}");
         }
     }
