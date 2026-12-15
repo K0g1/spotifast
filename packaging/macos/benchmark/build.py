@@ -16,7 +16,7 @@ from trials import HERE, REVISIONS, hosted
 TARGET = "aarch64-apple-darwin"
 TREES = {
     "stock": "df4fed5115d7f234b5fd318fbd74ba4afcb87f36",
-    "motion": "ffce67b9f0648cd45610e844f50d4ab6707a9b1a",
+    "motion": "6988b7ffd4b0034748ac2fb1191e603b3b953a3a",
 }
 BUILD = ["cargo", "build", "--offline", "--locked", "--target", TARGET,
          "--release", "--features", "demo", "--bin", "spotifast"]

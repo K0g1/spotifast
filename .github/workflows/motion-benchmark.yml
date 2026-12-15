@@ -27,7 +27,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 63bf8dd1a09ac2a39ac88306690712d5b62944fb
+          ref: 6eea16426cd24fa0623a235757bee2d721edbaff
           path: motion
           persist-credentials: false
       - name: Install native test dependencies
@@ -65,7 +65,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 63bf8dd1a09ac2a39ac88306690712d5b62944fb
+          ref: 6eea16426cd24fa0623a235757bee2d721edbaff
           path: motion
           persist-credentials: false
       - name: Check the measurement logic

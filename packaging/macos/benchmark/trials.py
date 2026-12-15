@@ -16,7 +16,7 @@ sys.path.insert(0, str(HERE.parent / "probe"))
 from smoke import offline_env, seed_art  # noqa: E402
 
 STOCK = "fbda30df6d7420b8bb07d1541c69455cc2005bdd"
-MOTION = "63bf8dd1a09ac2a39ac88306690712d5b62944fb"
+MOTION = "6eea16426cd24fa0623a235757bee2d721edbaff"
 REVISIONS = {"stock": STOCK, "motion": MOTION}
 CAPS = (30, 60, 120)
 SIZE = (960, 600)
