@@ -3577,10 +3577,11 @@ pub fn search_field(
     ui.ctx()
         .data_mut(|data| data.insert_temp(id.with("search-pill-rect"), rect));
     let compact = width < 120.0;
-    // On a compact pill the edit can be narrower than the icon and padding.
+    // Clicking the magnifier or padding should focus Search or Filter,
+    // not send the next typed letters to global playback shortcuts.
     // Register the backing hit target first so the later Edit and Clear
     // controls keep their normal clicks. It adds no extra keyboard stop.
-    let pill_clicked = compact && ui.interact(rect, id.with("pill"), Sense::CLICK).clicked();
+    let pill_clicked = ui.interact(rect, id.with("pill"), Sense::CLICK).clicked();
     let has_focus = pill_clicked || ui.memory(|memory| memory.has_focus(id));
     let fill = if has_focus {
         palette.surface_hover
@@ -4335,6 +4336,17 @@ mod tests {
 
     #[test]
     fn clicking_a_compact_search_pill_focuses_text_without_stealing_clear_or_caret() {
+        check_search_pill(60.0);
+    }
+
+    #[test]
+    fn a_wide_filter_icon_focuses_text_and_clear_keeps_typing_in_the_field() {
+        for width in [120.0, 176.0, 240.0] {
+            check_search_pill(width);
+        }
+    }
+
+    fn check_search_pill(width: f32) {
         let ctx = egui::Context::default();
         theme::install(&ctx);
         let id = egui::Id::unique("compact-search-pills");
@@ -4354,7 +4366,7 @@ mod tests {
                         id,
                         text,
                         "Search",
-                        60.0,
+                        width,
                     );
                 },
             );
@@ -4380,29 +4392,40 @@ mod tests {
         let pill = ctx.read_response(id.with("pill")).expect("pill hit target");
         assert!(!pill.sense.is_focusable());
         let edit = ctx.read_response(id).expect("text hit target");
-        assert!(edit.interact_rect.width() < 20.0);
+        assert_eq!(edit.interact_rect.width() < 20.0, width < 120.0);
         click(
             &mut text,
-            pos2(pill.rect.left() + 10.0, pill.rect.center().y),
+            pos2(
+                pill.rect.left() + if width < 120.0 { 12.0 } else { 18.0 },
+                pill.rect.center().y,
+            ),
         );
         assert!(ctx.memory(|memory| memory.has_focus(id)));
         assert_eq!(text, "abcd");
+        frame(&mut text, vec![egui::Event::Text("K".into())]);
+        assert!(text.contains('K'));
+        assert_eq!(text.len(), 5);
 
         click(&mut text, edit.interact_rect.center());
         frame(&mut text, vec![egui::Event::Text("!".into())]);
-        assert_eq!(text.len(), 5);
+        assert_eq!(text.len(), 6);
         assert!(text.contains('!'));
         assert!(ctx.memory(|memory| memory.has_focus(id)));
 
         click(
             &mut text,
-            pos2(pill.rect.right() - 13.5, pill.rect.center().y),
+            pos2(
+                pill.rect.right() - if width < 120.0 { 13.5 } else { 17.0 },
+                pill.rect.center().y,
+            ),
         );
         assert!(
             text.is_empty(),
             "the Clear hit target is not covered by the pill"
         );
         assert!(ctx.memory(|memory| memory.has_focus(id)));
+        frame(&mut text, vec![egui::Event::Text("Forest".into())]);
+        assert_eq!(text, "Forest");
     }
 
     /// The clear button sits on the search pill's midline. The button
