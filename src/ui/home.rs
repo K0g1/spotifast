@@ -1,7 +1,5 @@
 //! The Home page.
 
-use std::sync::Arc;
-
 use egui::{CornerRadius, Rect, Sense, Vec2, pos2, vec2};
 
 use crate::api::models::{Album, Episode, PlayableItem, Playlist, Show, pick_image};
@@ -502,7 +500,7 @@ fn playlist_cards(app: &mut App, ui: &mut egui::Ui, menu: &str, playlists: &[Pla
 
 fn recently_played(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
-    let history = match app.home.recently_played.clone() {
+    let history = match &app.home.recently_played {
         Loadable::Loaded(history) => history,
         Loadable::Loading | Loadable::NotLoaded => {
             widgets::shelf(
@@ -515,6 +513,7 @@ fn recently_played(app: &mut App, ui: &mut egui::Ui) {
             return;
         }
         Loadable::Failed(message) => {
+            let message = message.clone();
             widgets::shelf(
                 ui,
                 &palette,
@@ -529,15 +528,10 @@ fn recently_played(app: &mut App, ui: &mut egui::Ui) {
     };
     let mut seen = std::collections::HashSet::new();
     let tracks: Vec<_> = history
-        .into_iter()
-        .filter(|entry| {
-            entry
-                .track
-                .id
-                .as_ref()
-                .is_some_and(|id| seen.insert(id.clone()))
-        })
+        .iter()
+        .filter(|entry| entry.track.id.as_deref().is_some_and(|id| seen.insert(id)))
         .take(16)
+        .map(|entry| entry.track.clone())
         .collect();
     if tracks.is_empty() {
         return;
@@ -548,8 +542,7 @@ fn recently_played(app: &mut App, ui: &mut egui::Ui) {
         "recent",
         &gettext(app.locale, "Recently played"),
         |ui| {
-            for entry in &tracks {
-                let track = &entry.track;
+            for track in &tracks {
                 let card_art = app.art_px(widgets::CARD_ART);
                 let card = widgets::card(
                     ui,
@@ -851,14 +844,10 @@ fn track_list(
         theme::section_title(ui, &palette, title);
     }
     ui.add_space(4.0);
-    let uris: Arc<[String]> = tracks
-        .iter()
-        .map(|track| track.uri.clone())
-        .collect::<Vec<_>>()
-        .into();
-    let context = RowContext::Uris(Arc::clone(&uris));
-    for (index, track) in tracks.iter().take(limit).enumerate() {
-        let item = PlayableItem::Track(track.clone());
+    let context = RowContext::Uris(tracks.iter().map(|track| track.uri.clone()).collect());
+    let has_more = tracks.len() > limit;
+    for (index, track) in tracks.into_iter().take(limit).enumerate() {
+        let item = PlayableItem::Track(track);
         widgets::track_row(
             ui,
             app,
@@ -884,7 +873,7 @@ fn track_list(
         );
     }
     if let Some(label) = more_label
-        && tracks.len() > limit
+        && has_more
         && theme::link(ui, label, theme::semibold(14.0), palette.secondary).clicked()
     {
         app.actions.push(Action::Open(Page::TopSongs));
@@ -896,7 +885,6 @@ fn top_tracks(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let title = gettext(app.locale, "Your top songs");
     let more = gettext(app.locale, "Show more top songs");
-    let tracks = app.home.top_tracks.clone();
 
     if theme::link(ui, &*title, theme::bold(17.0), palette.text).clicked() {
         app.actions.push(Action::Open(Page::TopSongs));
@@ -916,7 +904,7 @@ fn top_tracks(app: &mut App, ui: &mut egui::Ui) {
     }
     ui.add_space(8.0);
 
-    let tracks = match tracks {
+    let tracks = match &app.home.top_tracks {
         Loadable::Loaded(tracks) => tracks,
         Loadable::Loading | Loadable::NotLoaded => {
             widgets::loading_row(ui, &palette, app.locale);
@@ -924,20 +912,19 @@ fn top_tracks(app: &mut App, ui: &mut egui::Ui) {
             return;
         }
         Loadable::Failed(message) => {
+            let message = message.clone();
             widgets::error_row(ui, app, &message, Some(Page::TopSongs));
             ui.add_space(12.0);
             return;
         }
     };
 
-    let uris: Arc<[String]> = tracks
-        .iter()
-        .map(|track| track.uri.clone())
-        .collect::<Vec<_>>()
-        .into();
-    let context = RowContext::Uris(Arc::clone(&uris));
-    for (index, track) in tracks.iter().take(10).enumerate() {
-        let item = PlayableItem::Track(track.clone());
+    let context = RowContext::Uris(tracks.iter().map(|track| track.uri.clone()).collect());
+    // Keep every URI for playback, but only copy details for visible songs.
+    let has_more = tracks.len() > 10;
+    let preview: Vec<_> = tracks.iter().take(10).cloned().collect();
+    for (index, track) in preview.into_iter().enumerate() {
+        let item = PlayableItem::Track(track);
         widgets::track_row(
             ui,
             app,
@@ -962,9 +949,7 @@ fn top_tracks(app: &mut App, ui: &mut egui::Ui) {
             },
         );
     }
-    if tracks.len() > 10
-        && theme::link(ui, &*more, theme::semibold(14.0), palette.secondary).clicked()
-    {
+    if has_more && theme::link(ui, &*more, theme::semibold(14.0), palette.secondary).clicked() {
         app.actions.push(Action::Open(Page::TopSongs));
     }
     ui.add_space(16.0);

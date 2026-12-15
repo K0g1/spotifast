@@ -1,13 +1,11 @@
 //! Podcast pages and episode rows.
 
-use std::sync::Arc;
-
 use egui::{CornerRadius, Layout, Rect, Sense, UiBuilder, Vec2, pos2, vec2};
 
 use crate::api::models::{Episode, PlayableItem, Show, pick_image};
 use crate::app::App;
 use crate::i18n::{gettext, ngettext};
-use crate::model::{Action, Loadable, Page, RowContext};
+use crate::model::{Action, Loadable, Page};
 use crate::theme::{self, Icon};
 use crate::util;
 
@@ -56,8 +54,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, id: &str) {
             }
             theme::section_title(ui, &palette, &gettext(locale, "All episodes"));
             ui.add_space(6.0);
-            let episodes = page.episodes.items.clone();
-            let show_image = pick_image(&show.images, app.art_px(EPISODE_ART)).map(str::to_string);
+            let episodes = &page.episodes.items;
+            let show_image = pick_image(&show.images, app.art_px(EPISODE_ART));
             if episodes.is_empty() && !app.network_reachable {
                 widgets::empty_state(
                     ui,
@@ -72,7 +70,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, id: &str) {
             } else {
                 let render_episodes = |ui: &mut egui::Ui, app: &mut App| {
                     widgets::virtual_rows(ui, episodes.len(), EPISODE_ROW_HEIGHT, |ui, index| {
-                        episode_row(app, ui, &episodes[index], show_image.as_deref());
+                        episode_row(app, ui, &episodes[index], show_image);
                     });
                 };
                 if !app.network_reachable {
@@ -87,8 +85,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, id: &str) {
                     widgets::loading_row(ui, &palette, app.locale);
                 }
                 if let Some(error) = &page.episodes.error {
-                    let error = error.clone();
-                    widgets::error_row(ui, app, &error, Some(Page::Show(id.to_string())));
+                    widgets::error_row(ui, app, error, Some(Page::Show(id.to_string())));
                 }
                 widgets::load_more_when_near_end(
                     ui,
@@ -125,7 +122,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, id: &str) {
             }
         }
         Loadable::Failed(error) => {
-            let error = error.clone();
             if let Some(show) = &preview {
                 show_hero(app, ui, show, None);
             } else {
@@ -151,7 +147,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, id: &str) {
                         show_actions(app, ui, show, None, true);
                     });
                 }
-                widgets::error_row(ui, app, &error, Some(Page::Show(id.to_string())));
+                widgets::error_row(ui, app, error, Some(Page::Show(id.to_string())));
             }
         }
     }
@@ -461,18 +457,17 @@ pub fn episode_row(
         palette.text,
         &gettext(locale, "More"),
     );
-    let item = PlayableItem::Episode(episode.clone());
-    fastframe_ui::Menu::new().show(&more, |ui| widgets::item_menu(ui, app, &item, None, None));
-    fastframe_ui::Menu::new().show_context(&response, |ui| {
-        widgets::item_menu(ui, app, &item, None, None)
-    });
+    let mut menu = |ui: &mut fastframe_ui::MenuUi<'_>| {
+        widgets::item_menu(ui, app, &PlayableItem::Episode(episode.clone()), None, None)
+    };
+    fastframe_ui::Menu::new().show(&more, &mut menu);
+    fastframe_ui::Menu::new().show_context(&response, menu);
     if response.double_clicked() {
         app.actions.push(Action::PlayEpisode {
             uri: episode.uri.clone(),
             resume_ms: episode.resume_ms(),
         });
     }
-    let _ = RowContext::Uris(Arc::from([]));
 }
 
 #[cfg(test)]
