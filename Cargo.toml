@@ -31,8 +31,8 @@ notify = "9"
 # One protected-store API, with only each target's native provider below.
 # Durable Spotify grants must not be copied into ordinary state JSON.
 keyring-core = "1"
-# The whole UI. glow keeps the binary and the dependency tree small; wgpu is
-# not needed for a 2D music client.
+# The main and mini windows. Linux and Windows use glow alone. On macOS,
+# fastframe-graphics enables Metal as well (see the target-specific block).
 # AccessKit connects egui's control names, states, and actions to native screen readers.
 # The clipboard is a feature of its own since 0.37.
 eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "glow", "default_fonts", "links", "wayland", "x11", "persistence"] }
@@ -70,8 +70,8 @@ fastframe-log = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
 fastframe-tray = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
 # Keeps the app running without a window around eframe::run_native.
 fastframe-shell = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
-# Opens the window, and says in a native dialog why when the computer has no
-# OpenGL 2. Without its wgpu feature: MilkDrop draws in the window with glow.
+# Opens the window, or explains a graphics initialization failure. The
+# separate MilkDrop process keeps its own OpenGL context on all platforms.
 fastframe-graphics = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
 # The title bar the app draws itself: the header drag and double-click on
 # every platform, and on Windows and Linux the caption buttons and resizable
@@ -241,6 +241,10 @@ ctr = "0.9"
 libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# fastframe tries Metal first for the main/mini windows on macOS. Its
+# automatic fallback is the original vsynced OpenGL path. Keep both so
+# unsupported machines can still open the app.
+fastframe-graphics = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0", features = ["wgpu"] }
 # The packaged Dock artwork also identifies unbundled Cargo runs.
 fastframe-dock = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
 apple-native-keyring-store = { version = "1.0.2", features = ["keychain"] }

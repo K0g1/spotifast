@@ -289,7 +289,29 @@ pub use crate::mac_notch::{init, is_active, sync_state};
 pub fn init() {}
 
 #[cfg(not(target_os = "macos"))]
-pub fn sync_state(_enabled: bool, _is_background: bool, _track: Option<&NotchTrackInfo>) {}
+pub fn sync_state(
+    _enabled: bool,
+    _is_background: bool,
+    _track: Option<&NotchTrackInfo>,
+) -> Option<std::time::Duration> {
+    None
+}
+
+/// AppKit animates the card itself. The app only needs a wake for changes
+/// between phases and a modest tick for the expanded progress indicator.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn next_update(
+    now: std::time::Instant,
+    progress: bool,
+    deadlines: [Option<std::time::Instant>; 4],
+) -> Option<std::time::Duration> {
+    deadlines
+        .into_iter()
+        .flatten()
+        .map(|due| due.saturating_duration_since(now))
+        .chain(progress.then_some(std::time::Duration::from_millis(100)))
+        .min()
+}
 
 #[cfg(not(target_os = "macos"))]
 pub fn is_active() -> bool {
@@ -299,6 +321,20 @@ pub fn is_active() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notch_sleeps_between_native_events_and_progress_ticks() {
+        let now = std::time::Instant::now();
+        let ms = std::time::Duration::from_millis;
+        assert_eq!(next_update(now, false, [None; 4]), None);
+        assert_eq!(next_update(now, true, [None; 4]), Some(ms(100)));
+        let mut deadlines = [None, Some(now + ms(400)), None, Some(now + ms(220))];
+        assert_eq!(next_update(now, false, deadlines), Some(ms(220)));
+        assert_eq!(next_update(now, true, deadlines), Some(ms(100)));
+        deadlines[0] = Some(now + ms(60));
+        assert_eq!(next_update(now, true, deadlines), Some(ms(60)));
+        assert_eq!(next_update(now + ms(61), false, deadlines), Some(ms(0)));
+    }
 
     #[test]
     fn notch_command_queuing_and_draining() {

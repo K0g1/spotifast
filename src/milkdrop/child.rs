@@ -302,6 +302,10 @@ impl Child {
             .current_monitor()
             .and_then(|monitor| monitor.refresh_rate_millihertz())
             .map(|millihertz| millihertz as f32 / 1000.0);
+        #[cfg(target_os = "macos")]
+        let hz = crate::pacing::appkit_screen_hz(&live.window)
+            .map(|rate| rate as f32)
+            .or(hz);
         if hz != self.screen_hz {
             self.screen_hz = hz;
             if let Some(hz) = hz {

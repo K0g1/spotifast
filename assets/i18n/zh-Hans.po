@@ -1762,7 +1762,23 @@ msgstr "歌曲在本机播放时，在播放栏控件后方显示它的律动。
 msgid "Allow clicks on empty player bar space to cycle the visualizer."
 msgstr "允许点击播放栏的空白区域来切换可视化效果。"
 
-#: src/ui/settings.rs:1320 src/ui/settings.rs:2110
+#: src/ui/settings.rs:271
+msgid "Match display"
+msgstr "跟随屏幕"
+
+#: src/ui/settings.rs:1363
+msgid "Visualizer frame rate"
+msgstr "可视化效果帧率"
+
+#: src/ui/settings.rs:1372
+msgid "Global frame rate"
+msgstr "全局帧率"
+
+#: src/ui/settings.rs:1375
+msgid "FPS limit for scrolling, animations and visualizers. Lower limits still apply."
+msgstr "限制滚动、动画和可视化效果的帧率（FPS）。单独设置的较低上限仍然有效。"
+
+#: src/ui/settings.rs:2176
 msgid "Frame rate"
 msgstr "帧率"
 
@@ -1993,18 +2009,14 @@ msgid "How long each preset plays before the next fades in."
 msgstr "每个预设播放多长时间后淡入下一个。"
 
 #: src/ui/settings.rs:2114
-msgid "Lower rates use fewer resources. Uncapped draws as fast as possible."
-msgstr "帧率越低占用资源越少。“不限制”会尽可能快地绘制。"
+msgid "Lower rates save power. Uncapped follows the global frame rate."
+msgstr "较低的帧率更省电。选择“不限制”时仍遵循全局帧率。"
 
 #. Translators: {hz} is the screen's refresh rate in hertz.
 #: src/ui/settings.rs:2119
 #, rust-format
-msgid ""
-"Your screen refreshes at {hz} Hz. Higher rates do not add visible frames. "
-"Uncapped draws as fast as possible."
-msgstr ""
-"你的屏幕刷新率为 {hz} Hz，更高的帧率不会增加可见帧数。“不限制”会尽可能快地绘"
-"制。"
+msgid "Your screen supports up to {hz} Hz. Uncapped follows the global frame rate."
+msgstr "屏幕最高支持 {hz} Hz。选择“不限制”时仍遵循全局帧率。"
 
 #: src/ui/settings.rs:2126
 msgid "Resolution"

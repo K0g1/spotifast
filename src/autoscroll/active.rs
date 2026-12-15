@@ -241,9 +241,9 @@ impl Autoscroll {
                 }
             }
             if offset != active.offset {
-                // One frame at 60 Hz, so the app's uncapped renderer does
-                // not spin while scrolling.
-                ctx.request_repaint_after(std::time::Duration::from_micros(16_667));
+                // The native surface and global cap set the pace. Stop
+                // asking for frames as soon as the offset stops changing.
+                ctx.request_repaint();
             }
             active.offset = offset;
             if owner.input.viewport == ctx.viewport_id() {

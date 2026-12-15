@@ -1824,7 +1824,23 @@ msgstr ""
 "Oynatma çubuğundaki boş alana tıklayarak görselleştiriciyi değiştirmeye izin "
 "ver."
 
-#: src/ui/settings.rs:1320 src/ui/settings.rs:2110
+#: src/ui/settings.rs:271
+msgid "Match display"
+msgstr "Ekranla eşleştir"
+
+#: src/ui/settings.rs:1363
+msgid "Visualizer frame rate"
+msgstr "Görselleştirici kare hızı"
+
+#: src/ui/settings.rs:1372
+msgid "Global frame rate"
+msgstr "Genel kare hızı"
+
+#: src/ui/settings.rs:1375
+msgid "FPS limit for scrolling, animations and visualizers. Lower limits still apply."
+msgstr "Kaydırma, animasyon ve görselleştiriciler için FPS sınırı. Daha düşük sınırlar geçerliliğini korur."
+
+#: src/ui/settings.rs:2176
 msgid "Frame rate"
 msgstr "Kare hızı"
 
@@ -2071,20 +2087,14 @@ msgstr ""
 "Bir sonrakine geçmeden önce her hazır ayarın ne kadar süre oynatılacağı."
 
 #: src/ui/settings.rs:2114
-msgid "Lower rates use fewer resources. Uncapped draws as fast as possible."
-msgstr ""
-"Daha düşük kare hızları daha az kaynak kullanır. Sınırsız, mümkün olan en "
-"hızlı şekilde çizer."
+msgid "Lower rates save power. Uncapped follows the global frame rate."
+msgstr "Daha düşük hızlar güç tasarrufu sağlar. Sınırsız seçildiğinde genel kare hızı geçerlidir."
 
 #. Translators: {hz} is the screen's refresh rate in hertz.
 #: src/ui/settings.rs:2119
 #, rust-format
-msgid ""
-"Your screen refreshes at {hz} Hz. Higher rates do not add visible frames. "
-"Uncapped draws as fast as possible."
-msgstr ""
-"Ekranınız {hz} Hz yenileme hızına sahip. Daha yüksek hızlar görünür kare "
-"eklemez. Sınırsız, mümkün olan en hızlı şekilde çizer."
+msgid "Your screen supports up to {hz} Hz. Uncapped follows the global frame rate."
+msgstr "Ekranınız en fazla {hz} Hz destekler. Sınırsız seçildiğinde genel kare hızı geçerlidir."
 
 #: src/ui/settings.rs:2126
 msgid "Resolution"

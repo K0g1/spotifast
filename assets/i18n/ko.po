@@ -1794,7 +1794,23 @@ msgstr ""
 msgid "Allow clicks on empty player bar space to cycle the visualizer."
 msgstr "플레이어 바의 빈 공간을 클릭하면 시각화를 순환합니다."
 
-#: src/ui/settings.rs:1320 src/ui/settings.rs:2110
+#: src/ui/settings.rs:271
+msgid "Match display"
+msgstr "화면에 맞춤"
+
+#: src/ui/settings.rs:1363
+msgid "Visualizer frame rate"
+msgstr "시각화 프레임 속도"
+
+#: src/ui/settings.rs:1372
+msgid "Global frame rate"
+msgstr "전체 프레임 속도"
+
+#: src/ui/settings.rs:1375
+msgid "FPS limit for scrolling, animations and visualizers. Lower limits still apply."
+msgstr "스크롤, 애니메이션, 시각화의 FPS를 제한합니다. 더 낮은 제한이 있으면 해당 제한을 따릅니다."
+
+#: src/ui/settings.rs:2176
 msgid "Frame rate"
 msgstr "프레임 레이트"
 
@@ -2030,18 +2046,14 @@ msgid "How long each preset plays before the next fades in."
 msgstr "다음 프리셋이 페이드 인되기 전까지 각 프리셋이 재생되는 시간입니다."
 
 #: src/ui/settings.rs:2114
-msgid "Lower rates use fewer resources. Uncapped draws as fast as possible."
-msgstr "낮을수록 리소스를 적게 사용합니다. 제한 없음은 최대한 빠르게 그립니다."
+msgid "Lower rates save power. Uncapped follows the global frame rate."
+msgstr "낮은 프레임 속도는 전력을 절약합니다. 무제한은 전체 프레임 속도를 따릅니다."
 
 #. Translators: {hz} is the screen's refresh rate in hertz.
 #: src/ui/settings.rs:2119
 #, rust-format
-msgid ""
-"Your screen refreshes at {hz} Hz. Higher rates do not add visible frames. "
-"Uncapped draws as fast as possible."
-msgstr ""
-"화면 주사율이 {hz}Hz입니다. 이보다 높여도 보이는 프레임은 늘지 않습니다. 제"
-"한 없음은 최대한 빠르게 그립니다."
+msgid "Your screen supports up to {hz} Hz. Uncapped follows the global frame rate."
+msgstr "화면이 최대 {hz}Hz를 지원합니다. 무제한은 전체 프레임 속도를 따릅니다."
 
 #: src/ui/settings.rs:2126
 msgid "Resolution"

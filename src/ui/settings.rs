@@ -258,6 +258,49 @@ pub(crate) fn clear_search(ctx: &egui::Context) {
 }
 const PROXY_DIRTY_ID: &str = "proxy-settings-dirty";
 
+/// Always offer 120, even before the system reports a display or when a
+/// laptop is plugged into a slower external monitor. Keep a custom setting
+/// selectable after a move. Only build the list while the menu is open.
+fn frame_limit_picker(
+    ui: &mut egui::Ui,
+    locale: crate::i18n::Locale,
+    name: &str,
+    screen_hz: u32,
+    fps: &mut u32,
+) -> bool {
+    let follow = gettext(locale, "Match display");
+    let label = |rate| match rate {
+        0 if crate::milkdrop::is_screen_rate(screen_hz) => format!("{follow} ({screen_hz} Hz)"),
+        0 => follow.to_string(),
+        rate => format!("{rate} fps"),
+    };
+    let before = *fps;
+    let selected = label(before);
+    let response = egui::ComboBox::from_id_salt("global_frame_rate")
+        .selected_text(&selected)
+        .width(200.0_f32.min(ui.available_width()))
+        .show_ui(ui, |ui| {
+            ui.selectable_value(fps, 0, label(0));
+            ui.separator();
+            let mut rates = vec![30, 60, 90, 120];
+            for extra in [screen_hz, before] {
+                if (30..=360).contains(&extra) && !rates.contains(&extra) {
+                    rates.push(extra);
+                }
+            }
+            rates.sort_unstable();
+            for rate in rates {
+                ui.selectable_value(fps, rate, label(rate));
+            }
+        });
+    response.response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), name);
+        info.current_text_value = Some(selected.clone());
+        info
+    });
+    *fps != before
+}
+
 /// A frame-rate dial: 30, 60, the screen's rate once known, the current rate
 /// and Uncapped. Returns the rate a move lands on.
 fn frame_rate_dial(
@@ -1317,7 +1360,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             gettext(locale, "Allow clicks on empty player bar space to cycle the visualizer."),
         ),
         RowText::new(
-            gettext(locale, "Frame rate"),
+            gettext(locale, "Visualizer frame rate"),
             gettext(
                 locale,
                 "How often the player bar and mini player visualizers draw. Lower rates use fewer resources. MilkDrop has its own.",
@@ -1325,6 +1368,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         ),
         pair_row(fastframe_theme::Base::Light),
         pair_row(fastframe_theme::Base::Dark),
+        RowText::new(
+            gettext(locale, "Global frame rate"),
+            gettext(
+                locale,
+                "FPS limit for scrolling, animations and visualizers. Lower limits still apply.",
+            ),
+        ),
     ];
     for index in [8, 9, 10] {
         appearance_rows[index].available &= visualizers;
@@ -1445,6 +1495,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 &appearance,
                 &appearance_rows[1],
                 |ui| language_picker(app, ui),
+            );
+            filtered_row(
+                ui,
+                &palette,
+                &needle,
+                &appearance,
+                &appearance_rows[13],
+                |ui| {
+                    changed |= frame_limit_picker(
+                        ui,
+                        locale,
+                        &appearance_rows[13].title,
+                        app.screen_hz,
+                        &mut app.settings.global_fps,
+                    );
+                },
             );
             filtered_row(
                 ui,
@@ -2111,12 +2177,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             match screen_hz {
                 hz if !crate::milkdrop::is_screen_rate(hz) => gettext(
                     locale,
-                    "Lower rates use fewer resources. Uncapped draws as fast as possible.",
+                    "Lower rates save power. Uncapped follows the global frame rate.",
                 ),
                 hz => gettext(
                     locale,
                     // Translators: {hz} is the screen's refresh rate in hertz.
-                    "Your screen refreshes at {hz} Hz. Higher rates do not add visible frames. Uncapped draws as fast as possible.",
+                    "Your screen supports up to {hz} Hz. Uncapped follows the global frame rate.",
                 )
                 .replace("{hz}", &hz.to_string())
                 .into(),
@@ -3242,6 +3308,65 @@ mod tests {
             );
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn global_frame_rate_can_be_selected_and_reset_from_the_menu() {
+        let ctx = egui::Context::default();
+        let frame = |fps: &mut u32, events: Vec<egui::Event>| {
+            let mut changed = false;
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(420.0, 440.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(raw, |ui| {
+                changed |= super::frame_limit_picker(
+                    ui,
+                    crate::i18n::Locale::English,
+                    "Global frame rate",
+                    60,
+                    fps,
+                );
+            });
+            output.textures_delta.clear();
+            let mut labels = std::collections::BTreeMap::new();
+            for clip in output.shapes {
+                if let egui::Shape::Text(text) = clip.shape {
+                    labels.insert(
+                        text.galley.job.text.clone(),
+                        text.visual_bounding_rect().center(),
+                    );
+                }
+            }
+            (changed, labels)
+        };
+        let click = |pos| {
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            vec![egui::Event::PointerMoved(pos), press(true), press(false)]
+        };
+        let mut fps = 0;
+        for (from, to, rate) in [
+            ("Match display (60 Hz)", "120 fps", 120),
+            ("120 fps", "30 fps", 30),
+            ("30 fps", "Match display (60 Hz)", 0),
+        ] {
+            frame(&mut fps, vec![]);
+            let (_, closed) = frame(&mut fps, vec![]);
+            assert!(!frame(&mut fps, click(closed[from])).0);
+            frame(&mut fps, vec![]);
+            let (_, open) = frame(&mut fps, vec![]);
+            assert!(frame(&mut fps, click(open[to])).0);
+            assert_eq!(fps, rate);
+        }
     }
 
     #[test]

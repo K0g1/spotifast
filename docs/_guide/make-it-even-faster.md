@@ -12,10 +12,11 @@ position once per sort instead of repeatedly searching the full saved order.
 This reduces the work each frame needs for large libraries while preserving
 your chosen sort, pins, and folders.
 
-The main window draws as needed and uses the platform's frame pacing. The
-player bar and mini player visualizers draw at the **Frame rate** chosen in
-Settings > Appearance, 60 by default; a lower rate uses less power. The
-MilkDrop frame-rate setting applies to its separate visualizer window.
+The main window draws as needed and uses the platform's frame pacing.
+**Settings > Appearance > Global frame rate** follows the display by default.
+Choose a lower ceiling to reduce power use when scrolling or animating.
+**Visualizer frame rate** limits the player bar and mini player visualizers
+to 60 fps by default. MilkDrop has its own control. Lower limits always win.
 
 ## API rate limits
 

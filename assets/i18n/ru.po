@@ -1837,7 +1837,23 @@ msgstr ""
 "Разрешить переключение визуализации нажатием на пустое место панели "
 "воспроизведения."
 
-#: src/ui/settings.rs:1320 src/ui/settings.rs:2110
+#: src/ui/settings.rs:271
+msgid "Match display"
+msgstr "Как на экране"
+
+#: src/ui/settings.rs:1363
+msgid "Visualizer frame rate"
+msgstr "Частота кадров визуализаций"
+
+#: src/ui/settings.rs:1372
+msgid "Global frame rate"
+msgstr "Общая частота кадров"
+
+#: src/ui/settings.rs:1375
+msgid "FPS limit for scrolling, animations and visualizers. Lower limits still apply."
+msgstr "Лимит FPS для прокрутки, анимации и визуализаций. Более низкие ограничения сохраняются."
+
+#: src/ui/settings.rs:2176
 msgid "Frame rate"
 msgstr "Частота кадров"
 
@@ -2078,20 +2094,14 @@ msgid "How long each preset plays before the next fades in."
 msgstr "Сколько длится пресет до плавного перехода к следующему."
 
 #: src/ui/settings.rs:2114
-msgid "Lower rates use fewer resources. Uncapped draws as fast as possible."
-msgstr ""
-"Низкая частота расходует меньше ресурсов. «Без ограничения» рисует так "
-"быстро, как возможно."
+msgid "Lower rates save power. Uncapped follows the global frame rate."
+msgstr "Низкая частота кадров экономит энергию. Без ограничения действует общая частота кадров."
 
 #. Translators: {hz} is the screen's refresh rate in hertz.
 #: src/ui/settings.rs:2119
 #, rust-format
-msgid ""
-"Your screen refreshes at {hz} Hz. Higher rates do not add visible frames. "
-"Uncapped draws as fast as possible."
-msgstr ""
-"Частота обновления экрана: {hz} Гц. Более высокая частота не добавит видимых "
-"кадров. «Без ограничения» рисует так быстро, как возможно."
+msgid "Your screen supports up to {hz} Hz. Uncapped follows the global frame rate."
+msgstr "Экран поддерживает до {hz} Гц. Без ограничения действует общая частота кадров."
 
 #: src/ui/settings.rs:2126
 msgid "Resolution"

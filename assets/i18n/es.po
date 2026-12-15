@@ -1834,7 +1834,23 @@ msgstr ""
 "Permitir que los clics en el espacio vacío de la barra de reproducción "
 "alternen el visualizador."
 
-#: src/ui/settings.rs:1320 src/ui/settings.rs:2110
+#: src/ui/settings.rs:271
+msgid "Match display"
+msgstr "Igual que la pantalla"
+
+#: src/ui/settings.rs:1363
+msgid "Visualizer frame rate"
+msgstr "FPS de los visualizadores"
+
+#: src/ui/settings.rs:1372
+msgid "Global frame rate"
+msgstr "Límite global de FPS"
+
+#: src/ui/settings.rs:1375
+msgid "FPS limit for scrolling, animations and visualizers. Lower limits still apply."
+msgstr "Limita los FPS al desplazarte, en las animaciones y en los visualizadores. Se respetan los límites inferiores."
+
+#: src/ui/settings.rs:2176
 msgid "Frame rate"
 msgstr "Cuadros por segundo"
 
@@ -2075,20 +2091,14 @@ msgid "How long each preset plays before the next fades in."
 msgstr "Cuánto dura cada preset antes de que entre el siguiente."
 
 #: src/ui/settings.rs:2114
-msgid "Lower rates use fewer resources. Uncapped draws as fast as possible."
-msgstr ""
-"Las tasas más bajas usan menos recursos. Sin límite dibuja lo más rápido "
-"posible."
+msgid "Lower rates save power. Uncapped follows the global frame rate."
+msgstr "Las tasas más bajas ahorran energía. Sin límite se aplica el límite global de FPS."
 
 #. Translators: {hz} is the screen's refresh rate in hertz.
 #: src/ui/settings.rs:2119
 #, rust-format
-msgid ""
-"Your screen refreshes at {hz} Hz. Higher rates do not add visible frames. "
-"Uncapped draws as fast as possible."
-msgstr ""
-"Tu pantalla se actualiza a {hz} Hz. Las tasas más altas no añaden cuadros "
-"visibles. Sin límite dibuja lo más rápido posible."
+msgid "Your screen supports up to {hz} Hz. Uncapped follows the global frame rate."
+msgstr "La pantalla admite hasta {hz} Hz. Sin límite se aplica el límite global de FPS."
 
 #: src/ui/settings.rs:2126
 msgid "Resolution"

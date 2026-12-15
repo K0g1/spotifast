@@ -322,8 +322,12 @@ pub struct Settings {
     pub player_bar_vis: PlayerBarVis,
     /// Allow clicks on the player bar background to cycle visualizer modes.
     pub player_bar_vis_click: bool,
+    /// Global ceiling for the interface and visualizers. Zero follows the
+    /// display. Each visualizer can still request a lower rate.
+    #[serde(default, deserialize_with = "crate::pacing::read_cap")]
+    pub global_fps: u32,
     /// How many frames a second the player bar's visualizer and the mini
-    /// player's analyser draw; 0 is uncapped. MilkDrop has its own.
+    /// player's analyser draw; 0 follows the global limit.
     pub visualizer_fps: u32,
     /// Last local volume, 0..=65535.
     pub volume: u16,
@@ -440,7 +444,7 @@ pub struct Settings {
     pub milkdrop_open: bool,
     /// How long each preset plays before the next, in seconds.
     pub milkdrop_seconds: u32,
-    /// How many frames a second the MilkDrop window draws; 0 is uncapped.
+    /// MilkDrop-specific ceiling; 0 follows its display and the global limit.
     pub milkdrop_fps: u32,
     /// Last reported MilkDrop screen refresh rate. The first value sets the
     /// default frame rate; this field is not directly configurable.
@@ -525,6 +529,7 @@ impl Default for Settings {
             accent_from_art: true,
             player_bar_vis: PlayerBarVis::Off,
             player_bar_vis_click: true,
+            global_fps: 0,
             visualizer_fps: crate::milkdrop::DEFAULT_FPS,
             volume: (u16::MAX as u32 * 70 / 100) as u16,
             sidebar_visible: true,
@@ -1548,6 +1553,31 @@ mod tests {
         let json = serde_json::to_string(&settings).unwrap();
         let restored: Settings = serde_json::from_str(&json).unwrap();
         assert!(restored.tracklist_compact);
+    }
+
+    #[test]
+    fn the_global_frame_cap_round_trips_without_overwriting_visualizer_choices() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.global_fps, 0);
+        for rate in [0, 30, 60, 90, 120, 144, 360] {
+            let current = Settings {
+                global_fps: rate,
+                visualizer_fps: 144,
+                milkdrop_fps: 24,
+                ..Default::default()
+            };
+            let saved = current.encode().unwrap();
+            let restored: Settings = serde_json::from_str(&saved).unwrap();
+            assert_eq!(restored.global_fps, rate);
+            assert_eq!(restored.visualizer_fps, 144);
+            assert_eq!(restored.milkdrop_fps, 24);
+        }
+        for bad in ["-1", "1", "29", "361", "null", r#""oops""#] {
+            let json = format!(r#"{{"global_fps":{bad},"visualizer_fps":24}}"#);
+            let restored: Settings = serde_json::from_str(&json).unwrap();
+            assert_eq!(restored.global_fps, 0);
+            assert_eq!(restored.visualizer_fps, 24);
+        }
     }
 
     /// The main window's visualizers draw 60 frames a second until the user

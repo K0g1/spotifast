@@ -1812,7 +1812,23 @@ msgid "Allow clicks on empty player bar space to cycle the visualizer."
 msgstr ""
 "Tillåt klick på tomma ytor i uppspelningsfältet för att växla visualisering."
 
-#: src/ui/settings.rs:1320 src/ui/settings.rs:2110
+#: src/ui/settings.rs:271
+msgid "Match display"
+msgstr "Följ skärmen"
+
+#: src/ui/settings.rs:1363
+msgid "Visualizer frame rate"
+msgstr "Bildfrekvens för visualiseringar"
+
+#: src/ui/settings.rs:1372
+msgid "Global frame rate"
+msgstr "Global bildfrekvens"
+
+#: src/ui/settings.rs:1375
+msgid "FPS limit for scrolling, animations and visualizers. Lower limits still apply."
+msgstr "FPS-gräns för rullning, animeringar och visualiseringar. Lägre gränser gäller fortfarande."
+
+#: src/ui/settings.rs:2176
 msgid "Frame rate"
 msgstr "Bildfrekvens"
 
@@ -2051,20 +2067,14 @@ msgid "How long each preset plays before the next fades in."
 msgstr "Hur länge varje förinställning spelas innan nästa tonas in."
 
 #: src/ui/settings.rs:2114
-msgid "Lower rates use fewer resources. Uncapped draws as fast as possible."
-msgstr ""
-"Lägre frekvens använder mindre resurser. ”Obegränsad” ritar så snabbt som "
-"möjligt."
+msgid "Lower rates save power. Uncapped follows the global frame rate."
+msgstr "Lägre bildfrekvens sparar energi. Utan gräns gäller den globala bildfrekvensen."
 
 #. Translators: {hz} is the screen's refresh rate in hertz.
 #: src/ui/settings.rs:2119
 #, rust-format
-msgid ""
-"Your screen refreshes at {hz} Hz. Higher rates do not add visible frames. "
-"Uncapped draws as fast as possible."
-msgstr ""
-"Skärmen uppdateras med {hz} Hz. Högre frekvens ger inga fler synliga "
-"bildrutor. ”Obegränsad” ritar så snabbt som möjligt."
+msgid "Your screen supports up to {hz} Hz. Uncapped follows the global frame rate."
+msgstr "Skärmen stöder upp till {hz} Hz. Utan gräns gäller den globala bildfrekvensen."
 
 #: src/ui/settings.rs:2126
 msgid "Resolution"

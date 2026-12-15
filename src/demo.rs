@@ -9154,10 +9154,23 @@ mod tests {
             "the dial names the window's screen: {said:?}"
         );
 
+        assert!(said.iter().any(|text| text == "Global frame rate"));
+        assert!(said.iter().any(|text| text == "Match display (165 Hz)"));
+        for fps in [120, 60, 30] {
+            app.settings.global_fps = fps;
+            let said = drawn(&mut app, &ctx);
+            assert!(said.iter().any(|text| text == &format!("{fps} fps")));
+            assert_eq!(app.visualiser_fps(), Some(fps));
+            assert_eq!(app.settings.visualizer_fps, 165, "keep the local choice");
+        }
+        app.settings.global_fps = 0;
+        assert_eq!(app.visualiser_fps(), Some(165));
+
         app.screen_hz = 0;
         app.settings.milkdrop_screen_hz = 144;
         app.settings.visualizer_fps = 144;
         let said = drawn(&mut app, &ctx);
+        assert!(said.iter().any(|text| text == "Match display"));
         assert!(
             said.iter().any(|text| text == "144 fps, your screen"),
             "MilkDrop's screen until the window's has said: {said:?}"

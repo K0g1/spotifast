@@ -673,12 +673,19 @@ pub(crate) fn run() -> eframe::Result<()> {
         let thumbbar_enabled = desktop_surfaces && options.viewport.taskbar != Some(false);
         #[cfg(target_os = "linux")]
         let hide_from_taskbar = options.viewport.taskbar == Some(false);
-        // Without the wgpu feature OpenGL is the only renderer, so there is
-        // one try and each of these is asked for once. When it cannot draw,
-        // fastframe-graphics says why in a native dialog rather than letting
-        // the app quit without a word.
-        let mut options = Some(options);
-        let mut creator: Option<eframe::AppCreator<'_>> = Some(Box::new(move |cc| {
+        // A renderer that fails before it can draw consumes its options and
+        // app creator. Only a successful attempt takes the app lease. These
+        // options have no builder hooks (which eframe omits from clones).
+        let make_shell = |cc: &eframe::CreationContext<'_>| {
+            #[cfg(target_os = "macos")]
+            if let Some(state) = &cc.wgpu_render_state {
+                let info = state.adapter.get_info();
+                log::info!(
+                    "Window renderer: {:?}; adapter: {}",
+                    info.backend,
+                    info.name
+                );
+            }
             if let Some(gl) = &cc.gl {
                 use eframe::glow::HasContext;
                 // eframe has made this window's GL context current
@@ -694,7 +701,7 @@ pub(crate) fn run() -> eframe::Result<()> {
                     );
                 }
             }
-            let mut app = lease.take(&cc.egui_ctx);
+            let mut app = lease.clone().take(&cc.egui_ctx);
             // Built once per window, before the first frame; the
             // handler wakes the loop so a menu pick is not held until
             // the next repaint.
@@ -705,7 +712,7 @@ pub(crate) fn run() -> eframe::Result<()> {
                 let ctx = cc.egui_ctx.clone();
                 spotifast::mac_menu::set_waker(move || ctx.request_repaint());
 
-                spotifast::notch::init();
+                // The overlay itself is lazy: no native window or art when off.
                 let ctx_notch = cc.egui_ctx.clone();
                 spotifast::notch::set_waker(move || ctx_notch.request_repaint());
             }
@@ -744,8 +751,9 @@ pub(crate) fn run() -> eframe::Result<()> {
                 }
                 toolbar
             };
-            Ok(Box::new(Shell {
+            Shell {
                 app,
+                pacer: spotifast::pacing::FramePacer::default(),
                 recovery_checked: false,
                 #[cfg(windows)]
                 thumbbar,
@@ -755,14 +763,14 @@ pub(crate) fn run() -> eframe::Result<()> {
                 drag: demo_drag,
                 stalls: fastframe_shell::StallWatch::default(),
                 screen_asked: None,
-            }))
-        }));
+            }
+        };
         fastframe_graphics::Graphics::new("Spotifast")
             .help(spotifast::window::DOWNLOAD_PAGE)
             .dialog(move |trouble| spotifast::window::no_window_dialog(locale, trouble))
             .run_native(
-                || options.take().expect("one try opens the window"),
-                || creator.take().expect("one try opens the window"),
+                || options.clone(),
+                || Box::new(|cc| Ok(Box::new(make_shell(cc)))),
             )
             .inspect_err(|error| log::error!("Native window failed: {error}"))
     })
@@ -1167,6 +1175,21 @@ mod native_window_tests {
         assert_eq!(options.viewport.title_shown, Some(false));
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn metal_is_the_first_choice_and_keeps_native_presentation_timing() {
+        assert_eq!(
+            fastframe_graphics::RENDERERS,
+            &[eframe::Renderer::Wgpu, eframe::Renderer::Glow]
+        );
+        let options = native_options(false, None, None, Geometry::default());
+        assert_eq!(
+            options.wgpu_options.surface,
+            eframe::SurfaceConfig::LOW_LATENCY
+        );
+        assert!(options.glow_options.vsync, "OpenGL fallback stays synced");
+    }
+
     /// Both windows ask for vsync: AppKit resize animations need it, and on
     /// Wayland eframe paces frames by the compositor's frame callbacks
     /// instead of waiting in the swap, so a hidden window cannot block (#266).
@@ -1340,6 +1363,7 @@ mod native_window_tests {
 /// and, when the window goes away, hands the state back for the next window.
 struct Shell {
     app: fastframe_shell::Held<app::App>,
+    pacer: spotifast::pacing::FramePacer,
     /// Whether this window's first frame checked that a monitor shows it.
     recovery_checked: bool,
     #[cfg(windows)]
@@ -1373,6 +1397,11 @@ impl Shell {
             return;
         }
         self.screen_asked = Some((place, std::time::Instant::now()));
+        #[cfg(target_os = "macos")]
+        if let Some(hz) = spotifast::pacing::appkit_screen_hz(frame) {
+            self.app.screen_hz = hz;
+            return;
+        }
         self.app.screen_hz = frame
             .winit_window()
             .and_then(|window| window.current_monitor())
@@ -1538,8 +1567,14 @@ impl eframe::App for Shell {
         false
     }
 
-    #[cfg(feature = "demo")]
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.pacer.prepare(
+            raw_input,
+            self.app.screen_hz,
+            self.app.settings.global_fps,
+            self.app.budget,
+        );
+        #[cfg(feature = "demo")]
         if let Some(drag) = self.drag.as_mut() {
             // The script owns the pointer: drop whatever the real one did.
             raw_input.events.retain(|event| {

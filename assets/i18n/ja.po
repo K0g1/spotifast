@@ -1813,7 +1813,23 @@ msgstr ""
 "再生バーの空いている部分をクリックしてビジュアライザーを切り替えられるように"
 "します。"
 
-#: src/ui/settings.rs:1320 src/ui/settings.rs:2110
+#: src/ui/settings.rs:271
+msgid "Match display"
+msgstr "画面に合わせる"
+
+#: src/ui/settings.rs:1363
+msgid "Visualizer frame rate"
+msgstr "ビジュアライザーのフレームレート"
+
+#: src/ui/settings.rs:1372
+msgid "Global frame rate"
+msgstr "全体のフレームレート"
+
+#: src/ui/settings.rs:1375
+msgid "FPS limit for scrolling, animations and visualizers. Lower limits still apply."
+msgstr "スクロール、アニメーション、ビジュアライザーの FPS 上限です。個別の上限が低い場合はそちらを優先します。"
+
+#: src/ui/settings.rs:2176
 msgid "Frame rate"
 msgstr "フレームレート"
 
@@ -2054,20 +2070,14 @@ msgid "How long each preset plays before the next fades in."
 msgstr "各プリセットを表示してから次のプリセットに切り替わるまでの時間です。"
 
 #: src/ui/settings.rs:2114
-msgid "Lower rates use fewer resources. Uncapped draws as fast as possible."
-msgstr ""
-"レートを下げるとリソースの使用量が減ります。「無制限」ではできるだけ速く描画"
-"します。"
+msgid "Lower rates save power. Uncapped follows the global frame rate."
+msgstr "フレームレートを下げると消費電力を抑えられます。「無制限」では全体のフレームレートに従います。"
 
 #. Translators: {hz} is the screen's refresh rate in hertz.
 #: src/ui/settings.rs:2119
 #, rust-format
-msgid ""
-"Your screen refreshes at {hz} Hz. Higher rates do not add visible frames. "
-"Uncapped draws as fast as possible."
-msgstr ""
-"お使いの画面のリフレッシュレートは{hz} Hzです。これより高くしても表示されるフ"
-"レームは増えません。「無制限」ではできるだけ速く描画します。"
+msgid "Your screen supports up to {hz} Hz. Uncapped follows the global frame rate."
+msgstr "画面は最大 {hz} Hz に対応しています。「無制限」では全体のフレームレートに従います。"
 
 #: src/ui/settings.rs:2126
 msgid "Resolution"

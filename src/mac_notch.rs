@@ -1132,7 +1132,14 @@ fn perform_expand_locked(ctrl: &mut NotchController) {
         // Expand window frame immediately without animation
         ctrl.window.setFrame_display(ctrl.expanded_frame, false);
 
-        // Snappy, smooth Apple iOS Dynamic Island style vertical drop animation (260ms duration)
+        if objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() {
+            ctrl.card_view.setFrame(ctrl.expanded_card_frame);
+            ctrl.card_view.setAlphaValue(1.0);
+            ctrl.canvas_view.setNeedsDisplay(true);
+            ctrl.window.invalidateShadow();
+            return;
+        }
+        // AppKit owns the transition, including display timing.
         NSAnimationContext::beginGrouping();
         let ctx = NSAnimationContext::currentContext();
         ctx.setDuration(0.26);
@@ -1152,6 +1159,10 @@ fn perform_collapse_locked(ctrl: &mut NotchController) {
     ctrl.pending_collapse_at = None;
     if crate::notch::should_perform_collapse(ctrl.expanded) {
         ctrl.expanded = false;
+        if objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() {
+            complete_collapse_locked(ctrl);
+            return;
+        }
         ctrl.collapsing_until = Some(Instant::now() + std::time::Duration::from_millis(200));
 
         NSAnimationContext::beginGrouping();
@@ -1446,39 +1457,33 @@ pub fn is_active() -> bool {
     false
 }
 
-pub fn sync_state(enabled: bool, is_background: bool, track: Option<&NotchTrackInfo>) {
+pub fn sync_state(
+    enabled: bool,
+    is_background: bool,
+    track: Option<&NotchTrackInfo>,
+) -> Option<std::time::Duration> {
     if enabled && track.is_some() {
         let is_empty = CONTROLLER.lock().map(|l| l.is_none()).unwrap_or(false);
         if is_empty {
             init();
         }
     }
-    let Ok(mut lock) = CONTROLLER.lock() else {
-        return;
-    };
-    let Some(ctrl) = lock.as_mut() else {
-        return;
-    };
-
+    let mut lock = CONTROLLER.lock().ok()?;
+    let ctrl = lock.as_mut()?;
+    if !enabled && !ctrl.enabled {
+        return None;
+    }
     ctrl.enabled = enabled;
     ctrl.is_minimized_or_background = is_background;
 
-    // Check pending expand delay (60ms hover dwell + 260ms snappy Apple animation)
-    if let Some(due) = ctrl.pending_expand_at {
-        if Instant::now() >= due {
-            perform_expand_locked(ctrl);
-        } else {
-            crate::notch::wake();
-        }
+    // The native hover timer may fire first. If not, commit the change
+    // on its deadline rather than asking egui to poll every frame.
+    let now = Instant::now();
+    if ctrl.pending_expand_at.is_some_and(|due| now >= due) {
+        perform_expand_locked(ctrl);
     }
-
-    // Check pending collapse delay (400ms linger before crisp 200ms popdown)
-    if let Some(due) = ctrl.pending_collapse_at {
-        if Instant::now() >= due {
-            perform_collapse_locked(ctrl);
-        } else {
-            crate::notch::wake();
-        }
+    if ctrl.pending_collapse_at.is_some_and(|due| now >= due) {
+        perform_collapse_locked(ctrl);
     }
 
     // Complete collapse: reset window frame back to physical notch size
@@ -1521,52 +1526,48 @@ pub fn sync_state(enabled: bool, is_background: bool, track: Option<&NotchTrackI
         apply_pending_artwork_locked(ctrl, mtm);
     }
 
-    // Phase 3: fade+slide new content in once the 120ms fade-out has elapsed.
-    if let Some(due) = ctrl.track_flash_until {
-        if Instant::now() >= due {
-            ctrl.track_flash_until = None;
-            NSAnimationContext::beginGrouping();
-            let ctx = NSAnimationContext::currentContext();
-            // 300ms easeInEaseOut: content floats in smoothly
-            ctx.setDuration(0.30);
-            ctx.setAllowsImplicitAnimation(true);
-            unsafe {
-                if let Some(timing_cls) = objc2::runtime::AnyClass::get(c"CAMediaTimingFunction") {
-                    let timing_fn: *mut objc2::runtime::AnyObject = objc2::msg_send![
-                        timing_cls,
-                        functionWithName: objc2_foundation::ns_string!("easeInEaseOut")
+    // Fade the new content in once the previous fade has finished.
+    if ctrl
+        .track_flash_until
+        .is_some_and(|due| Instant::now() >= due)
+    {
+        ctrl.track_flash_until = None;
+        NSAnimationContext::beginGrouping();
+        let ctx = NSAnimationContext::currentContext();
+        // 300ms easeInEaseOut: content floats in smoothly
+        ctx.setDuration(0.30);
+        ctx.setAllowsImplicitAnimation(true);
+        unsafe {
+            if let Some(timing_cls) = objc2::runtime::AnyClass::get(c"CAMediaTimingFunction") {
+                let timing_fn: *mut objc2::runtime::AnyObject = objc2::msg_send![
+                    timing_cls,
+                    functionWithName: objc2_foundation::ns_string!("easeInEaseOut")
+                ];
+                if !timing_fn.is_null() {
+                    let ctx_ref = &*NSAnimationContext::currentContext();
+                    let () = objc2::msg_send![
+                        ctx_ref,
+                        setTimingFunction: timing_fn
                     ];
-                    if !timing_fn.is_null() {
-                        let ctx_ref = &*NSAnimationContext::currentContext();
-                        let () = objc2::msg_send![
-                            ctx_ref,
-                            setTimingFunction: timing_fn
-                        ];
-                    }
                 }
             }
-            ctrl.title_field.animator().setAlphaValue(1.0);
-            ctrl.artist_field.animator().setAlphaValue(1.0);
-            ctrl.art_view.animator().setAlphaValue(1.0);
-            NSAnimationContext::endGrouping();
-        } else {
-            crate::notch::wake();
         }
+        ctrl.title_field.animator().setAlphaValue(1.0);
+        ctrl.artist_field.animator().setAlphaValue(1.0);
+        ctrl.art_view.animator().setAlphaValue(1.0);
+        NSAnimationContext::endGrouping();
     }
 
     // Update track metadata
     let track_changed = crate::notch::is_track_metadata_different(ctrl.track.as_ref(), track);
     if track_changed {
         ctrl.pending_seek = None;
-        // Premium Dynamic Island-style content transition:
-        // Phase 1: fade old content out (120 ms crisp)
-        // Phase 2: swap values while hidden, start art cross-dissolve
-        // Phase 3: fade+slide new content in (220 ms spring)
         let should_animate = crate::notch::should_animate_track_transition(
             ctrl.expanded,
             ctrl.track.as_ref(),
             track,
-        );
+        ) && !objc2_app_kit::NSWorkspace::sharedWorkspace()
+            .accessibilityDisplayShouldReduceMotion();
         ctrl.track = track.cloned();
 
         if should_animate {
@@ -1582,7 +1583,6 @@ pub fn sync_state(enabled: bool, is_background: bool, track: Option<&NotchTrackI
 
             // Phase 3 fires at 220ms (200ms fade-out + 20ms swap buffer)
             ctrl.track_flash_until = Some(Instant::now() + std::time::Duration::from_millis(220));
-            crate::notch::wake();
         } else {
             reset_track_fade(ctrl);
         }
@@ -1712,6 +1712,17 @@ pub fn sync_state(enabled: bool, is_background: bool, track: Option<&NotchTrackI
             ctrl.canvas_view.setNeedsDisplay(true);
         }
     }
+
+    crate::notch::next_update(
+        Instant::now(),
+        should_show && ctrl.expanded && track.is_some_and(|t| t.playing),
+        [
+            ctrl.pending_expand_at,
+            ctrl.pending_collapse_at,
+            ctrl.collapsing_until,
+            ctrl.track_flash_until,
+        ],
+    )
 }
 
 #[cfg(test)]

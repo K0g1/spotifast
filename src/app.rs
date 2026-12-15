@@ -85,8 +85,6 @@ const TOAST_DEDUPE: Duration = Duration::from_secs(3);
 /// Spotify's answer after a cooldown describes the request it turned away,
 /// not the device list read a minute earlier.
 const DEVICE_FAILURE_FRESH: Duration = Duration::from_secs(30);
-/// Match other interface animations: one frame at 60 Hz.
-const TOAST_FRAME: Duration = Duration::from_millis(16);
 const OPTIMISTIC_HOLD: Duration = Duration::from_millis(2500);
 /// How long a cover whose colour could not be read waits to be asked again,
 /// doubling after each failure, and how many times it is read in all.
@@ -99,6 +97,30 @@ struct AccentFailure {
     failures: u32,
     retry_at: Instant,
 }
+
+/// The toast paints on every native frame only during its fades. Its
+/// fully opaque middle needs just one wake, at the start of the exit.
+/// Reduced motion skips both fades, including their repaint requests.
+pub(crate) fn toast_frame(age: Duration, reduced: bool) -> (f32, Duration) {
+    const ENTER: Duration = Duration::from_millis(150);
+    const EXIT: Duration = Duration::from_millis(400);
+    let left = TOAST_LIFETIME.saturating_sub(age);
+    if left.is_zero() {
+        return (0.0, Duration::ZERO);
+    }
+    if reduced {
+        return (1.0, left);
+    }
+    let phase = if age < ENTER {
+        age.as_secs_f32() / ENTER.as_secs_f32()
+    } else if left <= EXIT {
+        left.as_secs_f32() / EXIT.as_secs_f32()
+    } else {
+        return (1.0, left - EXIT);
+    };
+    (phase * phase * (3.0 - 2.0 * phase), Duration::ZERO)
+}
+
 /// The banner suggesting a personal app appears at most this often.
 const SLOW_BANNER_INTERVAL: jiff::SignedDuration = jiff::SignedDuration::from_hours(24);
 /// A "too many requests" answer older than this no longer brings up the
@@ -5141,40 +5163,44 @@ impl App {
     /// Syncs MilkDrop settings and receives window state and commands.
     #[cfg(feature = "milkdrop")]
     fn sync_milkdrop(&mut self, ctx: &egui::Context) {
-        let presets = self.dirs.milkdrop_dir();
-        let open = self.plain_milkdrop_wanted();
+        // No child to poll in the common case. Keep track snapshots,
+        // file paths and host allocation out of the 120 Hz input path.
+        if !self.plain_milkdrop_wanted() {
+            if let Some(host) = &mut self.milkdrop_host
+                && host.is_running()
+            {
+                host.close();
+            }
+            return;
+        }
         let size = self.settings.milkdrop_size;
         let pos = self.milkdrop_pos;
         let fullscreen = self.settings.milkdrop_fullscreen;
-        let fps = crate::power::milkdrop_fps(self.power.conditions(), self.settings.milkdrop_fps);
+        let fps = self.milkdrop_fps();
         let seconds = self.settings.milkdrop_seconds;
         let scale = self.settings.milkdrop_scale.max(1);
         // Track metadata shown when the song changes.
-        let song = self.now_playing().filter(|now| !now.resuming).map(|now| {
-            // Title, artist, and album.
-            vec![
-                now.title.clone(),
-                now.subtitle.clone(),
-                now.album_name.clone(),
-            ]
+        let song = self
+            .now_playing()
+            .filter(|now| !now.resuming)
+            .map(|now| vec![now.title, now.subtitle, now.album_name]);
+        let host = self.milkdrop_host.get_or_insert_with(|| {
+            crate::milkdrop::host::Host::new(std::sync::Arc::clone(&self.winamp.tap))
         });
-        if self.milkdrop_host.is_none() {
-            let tap = std::sync::Arc::clone(&self.winamp.tap);
-            self.milkdrop_host = Some(crate::milkdrop::host::Host::new(tap));
+        if !host.is_running() {
+            host.open(
+                &self.dirs.milkdrop_dir(),
+                size,
+                pos,
+                fullscreen,
+                fps,
+                seconds,
+                scale,
+            );
         }
-        let poll = {
-            let host = self.milkdrop_host.as_mut().expect("the host was just made");
-            if open {
-                if !host.is_running() {
-                    host.open(&presets, size, pos, fullscreen, fps, seconds, scale);
-                }
-                host.update(fps, seconds, scale);
-                host.song(song);
-            } else if host.is_running() {
-                host.close();
-            }
-            host.poll()
-        };
+        host.update(fps, seconds, scale);
+        host.song(song);
+        let poll = host.poll();
         if poll.closed {
             self.settings.milkdrop_open = false;
             self.mark_settings_dirty();
@@ -5325,19 +5351,41 @@ impl App {
         {
             self.fetch_presets_if_none(ctx);
         }
-        let fps = self.milkdrop_pane_fps();
-        let seconds = self.settings.milkdrop_seconds;
-        let presets = self.dirs.milkdrop_dir();
         #[cfg(feature = "demo")]
         if self.winamp.demo_sounding {
             self.winamp.tap.push(&crate::demo::demo_sound(), 1.0);
         }
+        if self.milkdrop_pane.is_none() {
+            return;
+        }
+        let fps = self.milkdrop_pane_fps();
+        let seconds = self.settings.milkdrop_seconds;
+        let presets = self.dirs.milkdrop_dir();
         // Behind the lyrics the picture holds still with the music. Anywhere
         // else it is a visualizer like the others, and they keep moving.
         let frozen =
             self.milkdrop_behind_lyrics() && !self.now_playing().is_some_and(|now| now.playing);
         if let Some(stream) = &mut self.milkdrop_pane {
             stream.tick(&presets, fps, seconds, frozen);
+        }
+    }
+
+    /// Unlike the app window, the standalone MilkDrop process swaps without
+    /// vsync. Give it the ceiling for its own screen, not the one showing the
+    /// main window. Until it reports a rate, an explicit cap still applies.
+    #[cfg(feature = "milkdrop")]
+    fn milkdrop_fps(&self) -> u32 {
+        let hz = self.settings.milkdrop_screen_hz;
+        let display = if crate::milkdrop::is_screen_rate(hz) {
+            hz
+        } else {
+            0
+        };
+        let ceiling = crate::pacing::limit(display, self.settings.global_fps);
+        let rate = crate::power::milkdrop_fps(self.power.conditions(), self.settings.milkdrop_fps);
+        match crate::pacing::limit(rate, ceiling) {
+            0 => crate::milkdrop::DEFAULT_FPS,
+            fps => fps,
         }
     }
 
@@ -5355,10 +5403,8 @@ impl App {
         } else {
             self.visualiser_fps()
         };
-        match rate {
-            None | Some(0) => crate::milkdrop::DEFAULT_FPS,
-            Some(rate) => rate.min(crate::milkdrop::DEFAULT_FPS),
-        }
+        let ceiling = crate::pacing::limit(crate::milkdrop::DEFAULT_FPS, self.settings.global_fps);
+        crate::pacing::limit(rate.unwrap_or(0), ceiling)
     }
 
     /// How many frames a second the player bar's and mini player's
@@ -5370,6 +5416,7 @@ impl App {
             self.power.conditions(),
             self.settings.visualizer_fps,
         )
+        .map(|rate| crate::pacing::limit(rate, self.settings.global_fps))
     }
 
     /// The screen rate the visualizers' frame-rate dial offers: the one
@@ -15469,7 +15516,7 @@ impl App {
     fn sync_power(&mut self, ctx: &egui::Context) {
         let conditions = self.power.conditions();
         let shown =
-            !self.window_hidden && !ctx.input(|input| input.viewport().minimized.unwrap_or(false));
+            !self.window_hidden && ctx.input(|input| input.viewport().visible() != Some(false));
         let focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));
         let budget = crate::power::budget(conditions, shown, focused);
         if budget != self.budget {
@@ -15697,20 +15744,23 @@ impl App {
     }
 
     #[cfg(target_os = "macos")]
-    fn sync_notch_widget(&mut self, _ctx: &egui::Context) {
-        let is_background = _ctx.input(|i| i.viewport().minimized.unwrap_or(false))
-            || self.window_hidden
-            || !_ctx.input(|i| i.viewport().focused.unwrap_or(true));
-        let enabled = self.settings.mac_notch_widget;
-        let active = crate::notch::is_active();
-        let now_opt = self.now_playing();
-
-        let track_info = now_opt.map(|now| {
+    fn sync_notch_widget(&mut self, ctx: &egui::Context) {
+        if !self.settings.mac_notch_widget {
+            // Hide a previously enabled overlay once. No metadata, artist
+            // strings, artwork or native window to prepare while disabled.
+            let _ = crate::notch::sync_state(false, false, None);
+            return;
+        }
+        let is_background = self.window_hidden
+            || ctx.input(|i| {
+                i.viewport().visible() == Some(false) || i.viewport().focused == Some(false)
+            });
+        let track_info = self.now_playing().map(|now| {
             let art_path = now
                 .art_url
                 .as_deref()
                 .or(now.art_small.as_deref())
-                .and_then(|url| self.media_art_file(_ctx, url));
+                .and_then(|url| self.media_art_file(ctx, url));
             let artist = now
                 .artists
                 .iter()
@@ -15737,13 +15787,8 @@ impl App {
                 repeat: now.repeat,
             }
         });
-        crate::notch::sync_state(enabled, is_background, track_info.as_ref());
-        // Only schedule a fast repaint while the card is actively expanded or
-        // animating. Hover and state-change callbacks already call notch::wake()
-        // which triggers a repaint via the waker, so idle frames are not needed.
-        // One frame at 60 Hz.
-        if enabled && active {
-            _ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        if let Some(wait) = crate::notch::sync_state(true, is_background, track_info.as_ref()) {
+            ctx.request_repaint_after(wait);
         }
     }
 
@@ -15812,7 +15857,12 @@ impl App {
         } else {
             crate::ui::show(self, ui);
         }
+        let toasts_drawn = self.toasts.len();
         self.apply_actions(ctx);
+        // An action can create a toast after the overlay was drawn.
+        if self.toasts.len() > toasts_drawn {
+            ctx.request_repaint();
+        }
         let autoscroll = self.autoscroll.finish(
             ctx,
             crate::autoscroll::enabled(self.settings.middle_click_autoscroll),
@@ -15829,9 +15879,6 @@ impl App {
         self.refresh_frame_now();
         self.sync_media_controls(ctx);
 
-        if !self.toasts.is_empty() {
-            ctx.request_repaint_after(TOAST_FRAME);
-        }
         if let Some(wait) = self.next_accent_retry(Instant::now()) {
             ctx.request_repaint_after(wait);
         }
@@ -29279,6 +29326,48 @@ mod tests {
         assert_eq!(app.settings.milkdrop_fps, 30, "their number stands");
     }
 
+    #[cfg(feature = "milkdrop")]
+    #[test]
+    fn global_frame_limits_reach_both_milkdrop_modes_without_rewriting_them() {
+        let mut app = headless_app();
+        app.sync_milkdrop(&egui::Context::default());
+        assert!(app.milkdrop_host.is_none(), "no host while closed");
+        app.settings.visualizer_fps = 0;
+        app.settings.milkdrop_fps = 0;
+        assert_eq!(app.milkdrop_fps(), 60, "no busy loop on an unknown screen");
+        app.learn_screen_hz(144);
+        assert_eq!(app.milkdrop_fps(), 144);
+        for (cap, window, pane) in [(120, 120, 60), (30, 30, 30), (0, 144, 60)] {
+            app.settings.global_fps = cap;
+            assert_eq!(app.milkdrop_fps(), window);
+            assert_eq!(app.milkdrop_pane_fps(), pane);
+            assert_eq!(app.settings.milkdrop_fps, 0);
+        }
+        app.settings.global_fps = 120;
+        app.learn_screen_hz(60);
+        assert_eq!(
+            app.milkdrop_fps(),
+            60,
+            "moving the child changes the ceiling"
+        );
+        app.settings.milkdrop_fps = 30;
+        assert_eq!(app.milkdrop_fps(), 30, "the lower local setting still wins");
+    }
+
+    #[test]
+    fn covering_a_window_stops_visualizer_work_until_it_is_shown_again() {
+        let mut app = headless_app();
+        let ctx = egui::Context::default();
+        for covered in [false, true, false] {
+            let mut raw = egui::RawInput::default();
+            let view = raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+            view.occluded = Some(covered);
+            view.focused = Some(true);
+            let _ = ctx.run_ui(raw, |ui| app.sync_power(ui.ctx()));
+            assert_eq!(app.visualiser_fps().is_none(), covered);
+        }
+    }
+
     /// The visualizers' dial offers the rate of the screen showing the main
     /// window, MilkDrop's until that screen has said, and none before
     /// either has.
@@ -31839,6 +31928,26 @@ mod tests {
         assert_eq!(app.devices_failure, None);
         assert_eq!(app.devices_failed_at, None);
         assert!(!app.devices_failed);
+    }
+
+    #[test]
+    fn toast_fades_follow_native_frames_but_the_steady_part_sleeps() {
+        let ms = Duration::from_millis;
+        for (age, alpha, wait) in [
+            (0, 0.0, 0),
+            (75, 0.5, 0),
+            (150, 1.0, 2650),
+            (2100, 1.0, 700),
+            (2800, 1.0, 0),
+            (3000, 0.5, 0),
+            (3200, 0.0, 0),
+            (3500, 0.0, 0),
+        ] {
+            assert_eq!(toast_frame(ms(age), false), (alpha, ms(wait)));
+        }
+        for age in [0, 75, 150, 2100, 2800, 3000] {
+            assert_eq!(toast_frame(ms(age), true), (1.0, ms(3200 - age)));
+        }
     }
 
     #[test]

@@ -512,6 +512,18 @@ has no place in Spotify's playlist tree. Returning to **Local custom order**
 restores its saved position. Dragging a song onto Liked Songs still saves that
 song, wherever the row sits.
 
+**Settings > Appearance > Global frame rate** sets the maximum for scrolling,
+animations, the mini player and visualizers. **Match display** (the default)
+follows the screen showing the window. On macOS the app tries Metal first,
+with a synced OpenGL fallback. A ProMotion display can show up to 120 frames
+per second, subject to macOS, display settings and the workload. The Hz
+figure in the menu is the reported display rate, not a live FPS measurement.
+Choose 30, 60, 90 or 120 fps for a lower ceiling. You can also choose a
+display's own rate, then keep that limit when moving to another screen.
+The window doesn't refresh continuously when idle. While unfocused or in
+energy saver mode it aims for at most 30 fps. The system still handles
+window resizing and native animations.
+
 **Player bar visualizer** in **Settings > Appearance** shows the song moving
 behind the player bar's controls: **Spectrum** draws glowing bars from bass
 to treble with peaks that hang and fall, and **Waveform** draws the sound's
@@ -521,14 +533,14 @@ and its greys after, so a black and white cover moves in grey; with it off,
 they take the accent colour. It follows the equalizer, not the volume, and moves only while the
 song plays on this computer. It is off by default. Clicking the player
 bar's empty space switches it, as Winamp's visualizer did: off, then
-Spectrum, then Waveform, then off again. **Frame rate** in **Settings >
+Spectrum, then Waveform, then off again. **Visualizer frame rate** in **Settings >
 Appearance** sets how often it and the mini player's analyser draw: 30, 60
 (the default), the rate of the screen showing the window, or Uncapped,
-which follows the display. They draw at half that rate while Spotifast's
-window is out of focus, at most 30 frames a second while the system saves
-energy, and not at all while nobody can see the window: minimised, in the
-tray, with the display off or the screen locked. MilkDrop has its own frame
-rate. Disable **Click player bar to change
+which adds no further limit. They draw at half their chosen rate when
+unfocused, subject to the 30 fps ceiling, and stop when hidden, minimised,
+covered, or when the display is off or the screen is locked. MilkDrop has
+its own rate. The global limit applies to both, without changing either
+saved preference. Disable **Click player bar to change
 visualizer** in **Settings > Appearance** to prevent accidental changes.
 
 Spotifast follows the system when it asks for less motion: **Animation
