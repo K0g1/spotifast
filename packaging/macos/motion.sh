@@ -66,6 +66,10 @@ if otool -L "$bin" | tail -n +2 | grep -vE '^[[:space:]]+(/System/Library/|/usr/
     echo "The binary links a non-system library" >&2
     exit 1
 fi
+if [[ "${GITHUB_ACTIONS:-false}" = true && "${RUNNER_ENVIRONMENT:-}" = github-hosted ]]; then
+    swiftc "$here/probe/window.swift" -o "$work/check-window"
+    python3 -B "$here/probe/launch.py" "$bin" "$work/check-window"
+fi
 hdiutil detach "$work/mount" -quiet
 mounted=no
 mkdir -p "$destination"

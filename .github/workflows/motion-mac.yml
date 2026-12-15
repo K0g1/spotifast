@@ -3,11 +3,6 @@ on:
   push:
     branches: [main, "motion/**"]
   workflow_dispatch:
-    inputs:
-      probes:
-        description: Build separate, non-release offline performance probes
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -62,22 +57,13 @@ jobs:
           cargo fmt --all --check
           cargo test --locked --all-targets --features demo
           cargo test --locked --doc
-
-  probes:
-    if: github.repository == 'K0g1/spotifast' && (inputs.probes || startsWith(github.ref, 'refs/heads/motion/'))
-    runs-on: macos-15
-    timeout-minutes: 140
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Build isolated comparison tools, never for distribution
-        run: bash packaging/macos/probe/build.sh
+      - name: Render isolated sample windows
+        run: |
+          cargo build --locked --features demo --bin spotifast
+          python3 packaging/macos/probe/smoke.py target/debug/spotifast dist/ui --quick
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: motion-lab-${{ github.sha }}
-          path: dist/lab.zip
+          name: motion-ui-${{ github.sha }}
+          path: dist/ui/
           if-no-files-found: error
-          compression-level: 0
           retention-days: 7
