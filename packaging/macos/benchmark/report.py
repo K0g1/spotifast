@@ -43,6 +43,9 @@ SCROLL_TARGET_PT = 1000.0
 SCROLL_TOLERANCE_PT = 50.0
 MIN_STABLE_CLOCK_GAPS = 8
 FIXED_CLOCK_TOLERANCE = 0.10
+HOST_TIMESTAMP_TOLERANCE_S = .0001
+MIN_ACTIVE_PRESENTS = 10
+MIN_ACTIVE_PRESENT_COVERAGE = .90
 
 
 def finite(value, *, minimum=None, maximum=None):
@@ -138,15 +141,18 @@ def deltas_ms(times):
     return [(b - a) * 1000.0 for a, b in zip(times, times[1:])]
 
 
-def outside(gaps, milliseconds):
-    if not milliseconds or not gaps:
+def gaps_above(gaps, threshold_ms):
+    if threshold_ms is None or not gaps:
         return None
-    threshold = 1.5 * milliseconds
     # A mathematically exact threshold must not count as greater because
     # subtracting two absolute timestamps lost a few nanoseconds of precision.
-    count = sum(gap > threshold and not math.isclose(gap, threshold, abs_tol=1e-6)
+    count = sum(gap > threshold_ms and not math.isclose(gap, threshold_ms, abs_tol=1e-6)
                 for gap in gaps)
-    return {"threshold_ms": threshold, "count": count, "of": len(gaps)}
+    return {"threshold_ms": threshold_ms, "count": count, "of": len(gaps)}
+
+
+def outside(gaps, milliseconds):
+    return gaps_above(gaps, 1.5 * milliseconds if milliseconds else None)
 
 
 def budget_gaps(gaps, budget, cap):
@@ -489,12 +495,19 @@ def read_metal(raw, issues):
             result["invalid_rows"] += 1
             continue
         indices.add(index)
-        if (status not in METAL_STATES or (mode not in ("queue", "transaction") and status not in
-                ("unsupported", "invalid")) or status == "presented" and (
-                    surface is None or submitted is None or presented is None or presented <= 0
-                ) or status == "zero" and (presented != 0 or callback is None)):
-            # Keep the readable row as an unknown, never promoted to a
-            # presentation by a stray positive timestamp.
+        if status in ("presented", "zero"):
+            complete_timing = (
+                mode in ("queue", "transaction") and surface is not None and drawable_id is not None
+                and submitted is not None and presented is not None and callback is not None
+                and submitted <= callback + HOST_TIMESTAMP_TOLERANCE_S
+            )
+            if not complete_timing or (status == "presented" and not (
+                    presented > 0 and submitted - HOST_TIMESTAMP_TOLERANCE_S <= presented
+                    <= callback + HOST_TIMESTAMP_TOLERANCE_S)) or (status == "zero" and presented != 0):
+                # Keep the row as unknown when the timing fields contradict
+                # what a documented completed callback could have reported.
+                status = "invalid"
+        elif status not in METAL_STATES:
             status = "invalid"
         result["rows"].append({
             "index": index, "surface": surface, "drawable_id": drawable_id,
@@ -522,16 +535,19 @@ def surface_key(row):
     return str(row["surface"]) if row["surface"] is not None else "unknown"
 
 
-def metal_stats(submissions, presentations, budget, cap):
+def metal_stats(submissions, presentations, budget, cap, active_duration=None):
     submitted_status = Counter(row["status"] for row in submissions)
     positive_times = [row["presented_s"] for row in presentations]
     times = sorted(set(positive_times))
     gaps = deltas_ms(times)
-    latencies = [
-        (row["presented_s"] - row["submitted_s"]) * 1000.0
-        for row in submissions
-        if row["status"] == "presented" and row["presented_s"] >= row["submitted_s"]
-    ]
+    latencies = [max(0.0, row["presented_s"] - row["submitted_s"]) * 1000.0
+                 for row in submissions if row["status"] == "presented"]
+    coverage = (times[-1] - times[0]) / active_duration if times and active_duration else None
+    quality = (
+        "not_available" if len(times) < 2 else
+        "sample_only" if active_duration is None or len(times) < MIN_ACTIVE_PRESENTS
+        or coverage < MIN_ACTIVE_PRESENT_COVERAGE else "phase_covered"
+    )
     return {
         "submission_rows": len(submissions), "by_status": {key: submitted_status[key] for key in METAL_STATES},
         "explicit_zero_presented_time": submitted_status["zero"],
@@ -543,6 +559,7 @@ def metal_stats(submissions, presentations, budget, cap):
         "first_presented_s": times[0] if times else None,
         "last_presented_s": times[-1] if times else None,
         "observed_presentation_rate_hz": rate(times),
+        "observed_presentation_coverage": coverage, "presentation_rate_quality": quality,
         "presentation_gap_ms": quantiles(gaps),
         "submission_to_presentation_ms": quantiles(latencies),
         "invalid_latency_count": submitted_status["presented"] - len(latencies),
@@ -560,6 +577,9 @@ def summarize_metal(metal, ui, phases, issues, cap):
               "Metal observations are split by surface; a combined displayed rate would double-count")
     if metal["status"] != "absent" and not rows:
         issue(issues, "no_metal_submissions", "Metal trace has no usable drawable rows", "note")
+    invalid = sum(row["status"] == "invalid" for row in rows)
+    if invalid:
+        issue(issues, "metal_invalid_outcomes", f"{invalid} drawables have invalid presentation metadata")
     missing = sum(row["status"] == "missing" for row in rows)
     if missing:
         issue(issues, "metal_callbacks_missing",
@@ -589,13 +609,16 @@ def summarize_metal(metal, ui, phases, issues, cap):
         total["surfaces"][key] = metal_stats(records, positive, {"interval_ms": None}, cap)
         if not phase_aligned:
             continue
-        for phase in phases.values():
+        for name, phase in phases.items():
             lo, hi = epoch + phase["start_s"], epoch + phase["end_s"]
             inputs = [row for row in records if row["submitted_s"] is not None
                       and lo <= row["submitted_s"] < hi]
             displayed = [row for row in positive if lo <= row["presented_s"] < hi]
             if inputs or displayed:
-                phase["metal_surfaces"][key] = metal_stats(inputs, displayed, phase["display_budget"], cap)
+                duration = phase["duration_s"] if name in ACTIVE_PHASES else None
+                phase["metal_surfaces"][key] = metal_stats(
+                    inputs, displayed, phase["display_budget"], cap, active_duration=duration,
+                )
     return total
 
 
@@ -652,7 +675,7 @@ def scene(name, bounds, frames, budget, cap, clock, issues, library_toggles):
         elif name == "drawer":
             detail = f"drawer sampled panels {sorted(set(changes))}; expected 0, 1, 2 and 3"
         else:
-            detail = f"Library painted {library['states_confirmed_by_deadline']}/{LIBRARY_ACTIONS} alternating targets in time"
+            detail = f"Library reported {library['states_confirmed_by_deadline']}/{LIBRARY_ACTIONS} alternating target states in time"
         issue(issues, f"{name}_workload_incomplete", detail, "error")
     if stride_gaps:
         issue(issues, "ui_sequence_missing", f"{name}: {stride_gaps} frame indices are absent")
@@ -670,6 +693,9 @@ def scene(name, bounds, frames, budget, cap, clock, issues, library_toggles):
         "observed_app_callbacks": len(times), "first_callback_s": times[0] if times else None,
         "last_callback_s": times[-1] if times else None, "callback_coverage": coverage if times else None,
         "observed_callback_rate_hz": rate(times), "app_callback_gap_ms": quantiles(consecutive_gaps),
+        "app_callback_gaps_over_ms": {
+            str(ms): gaps_above(consecutive_gaps, ms) for ms in (25, 50, 100)
+        },
         "missing_ui_sequence_indices": stride_gaps,
         "ui_work_ms": quantiles(f[2] for f in frames),
         "passes": {"total": sum(f[5] for f in frames), "multiple_pass_callbacks": sum(f[5] > 1 for f in frames)},
@@ -881,8 +907,9 @@ def comparable_pair(stock, motion):
             exclusion = "complete Metal evidence unavailable for both arms"
         elif stock["metal"]["modes"] != motion["metal"]["modes"]:
             exclusion = "Metal present modes differ"
-        elif any(s["unknown_presentation_outcome"] or s["observed_presentation_rate_hz"] is None for s in (ma, mb)):
-            exclusion = "some drawable outcomes are unknown or too few presents were observed"
+        elif any(s["unknown_presentation_outcome"] or s["presentation_rate_quality"] != "phase_covered"
+                 for s in (ma, mb)):
+            exclusion = "drawable outcomes are unknown or there are too few presents across the phase"
         else:
             exclusion = None
             metrics["observed_presentation_rate_hz"] = difference(
@@ -1060,7 +1087,8 @@ METHODOLOGY = [
     "Metal rate uses positive drawable presentation timestamps on each surface, deduplicated and timed "
     "from the first to last observed timestamp. It is not command submission, callback arrival or physical "
     "panel refresh. For a phase, presentation is attributed by presented time; zero/unknown and latency "
-    "statistics are attributed by submission time.",
+    "statistics are attributed by submission time. A comparable observed rate requires at least ten distinct "
+    "timestamps spanning at least 90% of each active phase; shorter observations are sample-only.",
     "A zero presentedTime is an observed Metal callback with no positive presentation timestamp; Apple "
     "allows not yet presented or dropped. Missing callbacks, unsupported/invalid outcomes, recorder omissions "
     "and long gaps are separate observations. No dropped-frame count is inferred.",
@@ -1177,7 +1205,10 @@ def markdown(report):
                 suffix = (" measured" if budget["source"].startswith("measured") else " mode")
                 timing = f"{show(phase['observed_callback_rate_hz'], 1)} · {tail(phase['app_callback_gap_ms'])}"
                 gaps = count_gap(phase["above_1_5x_display_budget"])
-                return f"{timing} · {gaps} ({show(budget['hz'], 1)} Hz{suffix})" if budget["hz"] else f"{timing} · unknown"
+                if budget["hz"]:
+                    return f"{timing} · {gaps} ({show(budget['hz'], 1)} Hz{suffix})"
+                long = phase["app_callback_gaps_over_ms"]
+                return f"{timing} · {count_gap(long['50'])} >50 ms (budget unknown)"
             lines.append(
                 f"| {esc(run['id'])} · {run['cap'] if run['cap'] is not None else '—'} · "
                 f"{run['trial'] if run['trial'] is not None else '—'} | {esc(run['renderer'] or 'unknown')} / {viewport} | "
@@ -1215,9 +1246,12 @@ def markdown(report):
                     lines.append(f"| {esc(run['id'])} · {run['metal']['status']} | — | — | — | — | — | — |")
                 for name, surfaces in scopes:
                     for surface, stat in surfaces.items():
+                        presents = show(stat["observed_presentation_rate_hz"], 1)
+                        if stat["presentation_rate_quality"] == "sample_only":
+                            presents += " (sample only)"
                         lines.append(
                             f"| {esc(run['id'])} · {run['metal']['status']} | {name} · {surface} | "
-                            f"{show(stat['observed_presentation_rate_hz'], 1)} | {stat['unique_presented_timestamps']} / "
+                            f"{presents} | {stat['unique_presented_timestamps']} / "
                             f"{stat['explicit_zero_presented_time']} / {stat['unknown_presentation_outcome']} | "
                             f"{tail(stat['presentation_gap_ms'])} | {tail(stat['submission_to_presentation_ms'])} | "
                             f"{count_gap(stat['above_1_5x_display_budget'])} |"

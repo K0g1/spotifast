@@ -410,6 +410,46 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("library", old["metrics"])
         self.assertIn("Library: Hz", report.markdown(result))
 
+    def test_malformed_metal_clock_rows_and_export_race_do_not_become_presentations(self):
+        rows = [
+            [1, 1, 0, 1002.10, 1002.05, 1002.13, "queue", "presented"],
+            [2, 1, 1, 1002.12, 1002.20, 1002.15, "queue", "presented"],
+            [3, 1, 2, 1002.14, 1002.16, "", "queue", "presented"],
+            [4, "", "", "", "", "", "", "missing"],
+        ]
+        outcome = self.run_fixture(metal_data=metal(rows))["metal"]
+        self.assertEqual(outcome["status"], "complete")  # every submission recorded
+        self.assertEqual(outcome["by_status"], {
+            "presented": 0, "zero": 0, "missing": 1, "unsupported": 0, "invalid": 3,
+        })
+        self.assertEqual(outcome["surfaces"]["1"]["positive_presentations"], 0)
+
+    def test_sparse_presentation_remains_sample_only_but_full_phase_can_be_compared(self):
+        rows = [[i+1, 1, i, 1002.001 + i*.025, 1002.009 + i*.025, 1002.011 + i*.025,
+                 "queue", "presented"] for i in range(160)]
+        self.run_fixture("stock-0-1", arm="stock", metal_data=metal(rows))
+        run = self.run_fixture(metal_data=metal(rows[:3]))
+        scroll = run["phases"]["scroll"]["metal_surfaces"]["1"]
+        self.assertEqual(scroll["presentation_rate_quality"], "sample_only")
+        self.assertAlmostEqual(scroll["observed_presentation_rate_hz"], 40)
+        below = report.summarize(self.out)["paired_comparisons"][0]
+        self.assertNotIn("observed_presentation_rate_hz", below["metrics"]["scroll"])
+        run = self.run_fixture(metal_data=metal(rows))
+        self.assertGreater(run["phases"]["scroll"]["metal_surfaces"]["1"]["observed_presentation_coverage"], .9)
+        matched = report.summarize(self.out)["paired_comparisons"][0]
+        self.assertAlmostEqual(matched["metrics"]["scroll"]["observed_presentation_rate_hz"]["stock"], 40)
+
+    def test_absolute_callback_gaps_survive_unknown_display_budget(self):
+        data = ui()
+        for i, row in enumerate(data["frames"][2:81]):
+            row[1] = 2.11 + 1.85*i/78
+        result = self.run_fixture(ui_data=data, clock_data=None)
+        scroll = result["phases"]["scroll"]
+        self.assertEqual(scroll["display_budget"]["source"], "unknown")
+        self.assertIsNone(scroll["above_1_5x_display_budget"])
+        counts = scroll["app_callback_gaps_over_ms"]
+        self.assertEqual({key: entry["count"] for key, entry in counts.items()}, {"25": 1, "50": 1, "100": 1})
+
     def test_offscreen_or_growing_viewport_disqualifies_same_backend_fixture(self):
         self.run_fixture("stock-0-1", arm="stock")
         data = ui(visible=0)
