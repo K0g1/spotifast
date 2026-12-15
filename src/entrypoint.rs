@@ -5,7 +5,9 @@ use fastframe_shell::window::Geometry;
 
 /// A fast, native Spotify client.
 #[derive(Debug, Parser)]
-#[command(name = env!("CARGO_BIN_NAME"), version, about)]
+// Fastframe probes --version before replacing the bundle. Keep its
+// identity distinct from the upstream app even when invoked as Spotifast.
+#[command(name = spotifast::updates::CONFIG.slug, version, about)]
 struct Cli {
     /// A command for the running instance; without one, the app starts.
     #[command(subcommand)]
@@ -497,7 +499,7 @@ pub(crate) fn run() -> eframe::Result<()> {
         let relaunch =
             relaunch_arguments(cli.link.as_deref(), cli.device_name.as_deref(), cli.verbose);
         if spotifast::updates::install_kept(
-            settings.update_automatically,
+            settings.automatic_updates(),
             Some(&newest_run),
             relaunch,
         ) {

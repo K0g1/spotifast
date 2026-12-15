@@ -3348,15 +3348,6 @@ impl App {
                 Event::WebApp { client_id } => self.web_app = client_id,
                 Event::SharedGrant(signed_in) => self.shared_grant = signed_in,
                 Event::UpdateSupport(result) => {
-                    // A release that installs on its own downloads in the
-                    // background; a new major version, the setting off or a
-                    // person who went back waits for the update window.
-                    if result.is_ok()
-                        && self.update_offer() == Some(crate::updates::Offer::Automatic)
-                        && matches!(self.update_download, crate::updates::DownloadState::Idle)
-                    {
-                        self.take_update_step(HeldUpdate::Download);
-                    }
                     // A download the release turned out not to sign for this
                     // copy is no failure: the window says how to update.
                     if result.is_err()
@@ -3368,6 +3359,12 @@ impl App {
                         self.update_download = crate::updates::DownloadState::Idle;
                     }
                     self.update_support = Some(result);
+                    if matches!(self.update_support, Some(Ok(_)))
+                        && self.update_offer() == Some(crate::updates::Offer::Automatic)
+                        && matches!(self.update_download, crate::updates::DownloadState::Idle)
+                    {
+                        self.take_update_step(HeldUpdate::Download);
+                    }
                 }
                 Event::UpdateProgress { received, total } => {
                     self.update_download =
@@ -3405,12 +3402,17 @@ impl App {
                                         .replace("{version}", &notice.version.to_string()),
                                 );
                             }
-                            // Whether it can be downloaded follows in
-                            // UpdateSupport, from the same check.
+                            // This check's support event follows separately.
+                            // Do not reuse a previous release's permissions
+                            // or a download deferred on a metered connection.
+                            self.update_support = None;
+                            self.held_update = None;
                             self.update = Some(notice);
                         }
                         Ok(None) => {
                             self.update = None;
+                            self.update_support = None;
+                            self.held_update = None;
                             if manual {
                                 self.toast(gettext(self.locale, "Spotifast is up to date"));
                             } else {
@@ -6074,10 +6076,9 @@ impl App {
                 MenuCommand::VolumeDown => (Action::VolumeBy(-5), false),
                 MenuCommand::ToggleMute => (Action::ToggleMute, false),
                 MenuCommand::CheckForUpdates => (Action::CheckForUpdates, false),
-                MenuCommand::OpenRepo => (
-                    Action::OpenUrl("https://github.com/crmne/spotifast".into()),
-                    false,
-                ),
+                MenuCommand::OpenRepo => {
+                    (Action::OpenUrl(env!("CARGO_PKG_REPOSITORY").into()), false)
+                }
                 MenuCommand::Home => (Action::Open(Page::Home), true),
                 MenuCommand::Search => (Action::FocusSearch, true),
                 MenuCommand::LikedSongs => (Action::Open(Page::LikedSongs), true),
@@ -14250,25 +14251,10 @@ impl App {
                 // The check that finds a release says whether this copy can
                 // install it; one that didn't (a demo badge) checks again.
                 if self.update_support.is_none() {
-                    self.check_for_updates(false);
+                    self.check_for_updates(true);
                 }
             }
-            Action::DownloadUpdate => {
-                if matches!(
-                    self.update_download,
-                    crate::updates::DownloadState::Idle | crate::updates::DownloadState::Failed(_)
-                ) && let Some(release) = self.update.clone()
-                {
-                    self.update_download = crate::updates::DownloadState::Downloading {
-                        received: 0,
-                        total: 0,
-                    };
-                    self.backend.send(Command::DownloadUpdate {
-                        release,
-                        source: self.update_source.clone(),
-                    });
-                }
-            }
+            Action::DownloadUpdate => self.download_update(),
             Action::InstallUpdate => {
                 if matches!(
                     self.update_download,
@@ -14276,7 +14262,8 @@ impl App {
                 ) && let crate::updates::DownloadState::Ready(prepared) = std::mem::replace(
                     &mut self.update_download,
                     crate::updates::DownloadState::Installing,
-                ) {
+                ) && (!self.offline || !self.update_source.is_github())
+                {
                     self.backend.send(Command::InstallUpdate {
                         prepared,
                         arguments: self.update_restart_arguments.clone(),
@@ -15025,8 +15012,14 @@ impl App {
     }
 
     fn check_for_updates(&mut self, manual: bool) {
-        if self.update_checking
-            || (self.offline && self.update_source.is_github())
+        if self.offline && self.update_source.is_github() {
+            if manual {
+                self.toast(gettext(self.locale, "You're offline"));
+            }
+            return;
+        }
+        if (!manual && !self.settings.check_for_updates)
+            || self.update_checking
             || !matches!(
                 self.update_download,
                 crate::updates::DownloadState::Idle | crate::updates::DownloadState::Failed(_)
@@ -15396,7 +15389,7 @@ impl App {
         self.update.as_ref().map(|release| {
             crate::updates::offer(
                 &release.version,
-                self.settings.update_automatically,
+                self.settings.automatic_updates(),
                 self.settings.newest_run.as_deref(),
             )
         })
@@ -15419,12 +15412,37 @@ impl App {
     /// Takes an automatic update step now, or holds it until the connection
     /// is neither metered nor down.
     fn take_update_step(&mut self, step: HeldUpdate) {
-        if self.downloads_wait() {
+        if self.downloads_wait() || !self.settings.automatic_updates() {
             self.held_update = Some(step);
             return;
         }
+        // Do not queue an automatic download as a manual action: by the
+        // time the next frame applies it, consent may have changed.
         match step {
-            HeldUpdate::Download => self.actions.push(Action::DownloadUpdate),
+            HeldUpdate::Download => self.download_update(),
+        }
+    }
+
+    fn download_update(&mut self) {
+        if matches!(self.update_support, Some(Ok(_)))
+            && matches!(
+                self.update_download,
+                crate::updates::DownloadState::Idle | crate::updates::DownloadState::Failed(_)
+            )
+            && let Some(release) = self.update.clone()
+        {
+            self.held_update = None;
+            self.update_download = crate::updates::DownloadState::Downloading {
+                received: 0,
+                total: 0,
+            };
+            // A demo badge can demonstrate the UI without a live download.
+            if !self.offline || !self.update_source.is_github() {
+                self.backend.send(Command::DownloadUpdate {
+                    release,
+                    source: self.update_source.clone(),
+                });
+            }
         }
     }
 
@@ -29372,6 +29390,88 @@ mod tests {
         );
     }
 
+    #[test]
+    fn no_background_updates_until_opt_in_and_manual_checks_remain_available() {
+        use crate::updates::{DownloadState, Installation, Kind};
+        let mut app = headless_app();
+        let ctx = egui::Context::default();
+        let pass = |app: &mut App| {
+            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.background_frame(ui.ctx())
+            });
+        };
+        pass(&mut app);
+        app.check_for_updates(false);
+        assert!(app.last_update_check.is_none());
+        assert!(app.backend.update_requests.lock().unwrap().is_empty());
+
+        app.offline = true;
+        app.apply(Action::CheckForUpdates, &ctx);
+        assert!(app.backend.update_requests.lock().unwrap().is_empty());
+        app.offline = false;
+        app.apply(Action::CheckForUpdates, &ctx);
+        assert_eq!(*app.backend.update_requests.lock().unwrap(), ["manual"]);
+        app.handle_backend_events(vec![
+            Event::UpdateChecked {
+                manual: true,
+                result: Ok(Some(crate::updates::Release {
+                    version: "0.999.0".into(),
+                    url: crate::updates::release_page("0.999.0"),
+                    published_at: None,
+                })),
+            },
+            Event::UpdateSupport(Ok(Installation {
+                executable: "/test/spotifast-motion".into(),
+                kind: Kind::Portable,
+            })),
+        ]);
+        pass(&mut app);
+        assert!(matches!(app.update_download, DownloadState::Idle));
+        assert_eq!(*app.backend.update_requests.lock().unwrap(), ["manual"]);
+        app.apply(Action::DownloadUpdate, &ctx);
+        assert_eq!(
+            *app.backend.update_requests.lock().unwrap(),
+            ["manual", "download"]
+        );
+        assert!(!app.settings.automatic_updates());
+        assert!(!app.settings.check_for_updates);
+    }
+
+    #[test]
+    fn checks_only_opt_in_and_revocation_while_a_check_is_running_never_download() {
+        use crate::updates::{DownloadState, Installation, Kind};
+        for enable_auto in [false, true] {
+            let mut app = headless_app();
+            app.settings.set_update_checks(true);
+            app.settings.set_automatic_updates(enable_auto);
+            let ctx = egui::Context::default();
+            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.background_frame(ui.ctx())
+            });
+            assert_eq!(*app.backend.update_requests.lock().unwrap(), ["automatic"]);
+            if enable_auto {
+                app.settings.set_update_checks(false);
+            }
+            app.handle_backend_events(vec![
+                Event::UpdateChecked {
+                    manual: false,
+                    result: Ok(Some(crate::updates::Release {
+                        version: "0.999.0".into(),
+                        url: crate::updates::release_page("0.999.0"),
+                        published_at: None,
+                    })),
+                },
+                Event::UpdateSupport(Ok(Installation {
+                    executable: "/test/spotifast-motion".into(),
+                    kind: Kind::Portable,
+                })),
+            ]);
+            app.apply_actions(&ctx);
+            assert!(matches!(app.update_download, DownloadState::Idle));
+            assert_eq!(*app.backend.update_requests.lock().unwrap(), ["automatic"]);
+        }
+    }
+
     /// The daily update check waits for a connection that is not metered,
     /// and, where the app follows the system's word on it, for the internet.
     /// Where it does not (Windows), a "no internet" hint holds nothing back.
@@ -29414,8 +29514,8 @@ mod tests {
     fn an_update_held_on_a_metered_connection_downloads_when_it_is_not() {
         use crate::updates::{DownloadState, Installation, Kind};
         let mut app = headless_app();
-        app.settings.update_automatically = true;
-        app.settings.check_for_updates = false;
+        app.settings.set_automatic_updates(true);
+        app.last_update_check = Some(Instant::now());
         // Where the app follows the system's word on reaching the internet.
         app.follows_reachability = true;
         app.update = Some(crate::updates::Release {
@@ -29481,7 +29581,7 @@ mod tests {
         ];
         for (why, version, automatic, newest_run, downloads) in cases {
             let mut app = headless_app();
-            app.settings.update_automatically = automatic;
+            app.settings.set_automatic_updates(automatic);
             app.settings.newest_run = newest_run;
             app.update = Some(crate::updates::Release {
                 version,
@@ -29523,8 +29623,8 @@ mod tests {
     fn a_held_update_waits_for_automatic_downloads_to_be_turned_on() {
         use crate::updates::{DownloadState, Installation, Kind};
         let mut app = headless_app();
-        app.settings.update_automatically = true;
-        app.settings.check_for_updates = false;
+        app.settings.set_automatic_updates(true);
+        app.last_update_check = Some(Instant::now());
         app.update = Some(crate::updates::Release {
             version: "0.999.0".into(),
             url: "https://example.invalid/release".into(),
@@ -31473,7 +31573,7 @@ mod tests {
                 manual,
                 result: Ok(Some(crate::updates::Release {
                     version: "1.2.3".into(),
-                    url: "https://github.com/crmne/spotifast/releases/tag/v1.2.3".into(),
+                    url: crate::updates::release_page("1.2.3"),
                     published_at: None,
                 })),
             }]);
@@ -31490,11 +31590,11 @@ mod tests {
     /// the same: the window says how to get it, not that the download broke.
     #[test]
     fn a_download_the_release_does_not_sign_becomes_the_notice() {
-        use crate::updates::{DownloadState, Manager, Notice, Route};
+        use crate::updates::{DownloadState, Notice};
         let mut app = headless_app();
         app.update = Some(crate::updates::Release {
             version: "1.2.3".into(),
-            url: "https://github.com/crmne/spotifast/releases/tag/v1.2.3".into(),
+            url: crate::updates::release_page("1.2.3"),
             published_at: None,
         });
         app.update_download = DownloadState::Downloading {
@@ -31503,10 +31603,6 @@ mod tests {
         };
         let notice = Notice {
             reason: "The release has no signed download".into(),
-            route: Some(Route::Managed {
-                manager: Manager::Aur,
-                command: Some("yay -Syu spotifast-bin".into()),
-            }),
         };
         app.handle_backend_events(vec![
             Event::UpdateSupport(Err(notice.clone())),
@@ -31529,7 +31625,7 @@ mod tests {
         let mut app = headless_app();
         app.update = Some(crate::updates::Release {
             version: "1.2.3".into(),
-            url: "https://github.com/crmne/spotifast/releases/tag/v1.2.3".into(),
+            url: crate::updates::release_page("1.2.3"),
             published_at: None,
         });
         app.update_checking = true;
@@ -31754,7 +31850,7 @@ mod tests {
             manual: false,
             result: Ok(Some(crate::updates::Release {
                 version: "1.2.3".into(),
-                url: "https://github.com/crmne/spotifast/releases/tag/v1.2.3".into(),
+                url: crate::updates::release_page("1.2.3"),
                 published_at: None,
             })),
         }]);

@@ -368,17 +368,16 @@ pub struct Settings {
     /// macOS: keep Spotifast in the Dock and Cmd-Tab. Off makes it a
     /// menu-bar app, whose menu-bar icon is the way back (#837).
     pub mac_show_in_dock: bool,
-    /// Ask GitHub once a day whether a newer release exists.
+    /// Ask the fork once a day. These preferences have their own keys:
+    /// importing upstream settings must not count as consent to a new
+    /// publisher, or carry over its release and downgrade history.
+    #[serde(rename = "motion_check_for_updates")]
     pub check_for_updates: bool,
-    /// A newer release on the same major version downloads in the
-    /// background and installs at the next start (fastframe-update's
-    /// `policy`). Replaces `download_updates_automatically`, which only
-    /// downloaded and was off by default; that key is no longer read, so
-    /// every copy starts with this on.
+    /// Check, download and install same-major releases on the next start.
+    #[serde(rename = "motion_update_automatically")]
     pub update_automatically: bool,
-    /// The newest version that ran on this computer, so a person who went
-    /// back to an older one is not updated past it on its own.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Highest version run here, so an intentional downgrade is respected.
+    #[serde(rename = "motion_newest_run", skip_serializing_if = "Option::is_none")]
     pub newest_run: Option<String>,
     /// Context URIs and the local Liked Songs key, in pin order.
     pub pinned_contexts: Vec<String>,
@@ -548,8 +547,8 @@ impl Default for Settings {
             tray_icon: TrayIcon::Colour,
             mac_notch_widget: false,
             mac_show_in_dock: true,
-            check_for_updates: true,
-            update_automatically: true,
+            check_for_updates: false,
+            update_automatically: false,
             newest_run: None,
             pinned_contexts: Vec::new(),
             liked_songs_pinned: true,
@@ -604,6 +603,26 @@ fn default_buffer_ms() -> u32 {
 }
 
 impl Settings {
+    /// Checking is the master switch. Incomplete or inconsistent saved
+    /// settings never grant permission to download or install.
+    pub fn automatic_updates(&self) -> bool {
+        self.check_for_updates && self.update_automatically
+    }
+
+    pub(crate) fn set_update_checks(&mut self, enabled: bool) {
+        if self.check_for_updates != enabled {
+            self.update_automatically = false;
+        }
+        self.check_for_updates = enabled;
+    }
+
+    pub(crate) fn set_automatic_updates(&mut self, enabled: bool) {
+        if enabled {
+            self.check_for_updates = true;
+        }
+        self.update_automatically = enabled;
+    }
+
     /// The local files folder, when one is set.
     pub fn local_files_folder(&self) -> Option<std::path::PathBuf> {
         self.local_files_folder
@@ -1031,6 +1050,58 @@ impl ManualProxy {
 #[cfg(test)]
 mod tests {
     use super::Settings;
+
+    #[test]
+    fn upstream_update_preferences_are_not_an_opt_in_to_motion() {
+        let imported: Settings = serde_json::from_value(serde_json::json!({
+            "check_for_updates": true, "update_automatically": true,
+            "download_updates_automatically": true, "newest_run": "99.1.0",
+            "volume": 37
+        }))
+        .unwrap();
+        assert_eq!(imported.volume, 37);
+        for settings in [
+            Settings::default(),
+            serde_json::from_str("{}").unwrap(),
+            imported,
+        ] {
+            assert!(!settings.check_for_updates);
+            assert!(!settings.update_automatically);
+            assert!(!settings.automatic_updates());
+            assert_eq!(settings.newest_run, None);
+        }
+    }
+
+    #[test]
+    fn motion_update_opt_in_round_trips_and_can_be_revoked() {
+        let mut settings: Settings =
+            serde_json::from_str(r#"{"motion_update_automatically":true}"#).unwrap();
+        assert!(!settings.automatic_updates());
+        settings.set_update_checks(true);
+        assert!(
+            !settings.automatic_updates(),
+            "checks alone do not grant installation"
+        );
+        settings.set_update_checks(false);
+        settings.set_automatic_updates(true);
+        settings.newest_run = Some("0.18.1".into());
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert_eq!(saved["motion_check_for_updates"], true);
+        assert_eq!(saved["motion_update_automatically"], true);
+        assert_eq!(saved["motion_newest_run"], "0.18.1");
+        for key in ["check_for_updates", "update_automatically", "newest_run"] {
+            assert!(saved.get(key).is_none());
+        }
+        let mut loaded: Settings = serde_json::from_value(saved).unwrap();
+        assert!(loaded.automatic_updates());
+        loaded.set_automatic_updates(false);
+        assert!(loaded.check_for_updates);
+        assert!(!loaded.automatic_updates());
+        loaded.set_automatic_updates(true);
+        loaded.set_update_checks(false);
+        assert!(!loaded.update_automatically);
+        assert!(!loaded.automatic_updates());
+    }
 
     #[test]
     fn new_profiles_follow_the_system_and_saved_choices_are_preserved() {

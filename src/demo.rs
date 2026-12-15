@@ -1599,7 +1599,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
             "update" => {
                 app.update = Some(crate::updates::Release {
                     version: "0.7.1".into(),
-                    url: "https://spotifast.rocks/download/".into(),
+                    url: crate::updates::release_page("0.7.1"),
                     published_at: None,
                 });
             }
@@ -1611,7 +1611,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 };
                 app.update = Some(crate::updates::Release {
                     version: "0.18.0".into(),
-                    url: "https://github.com/crmne/spotifast/releases/tag/v0.18.0".into(),
+                    url: crate::updates::release_page("0.18.0"),
                     published_at: None,
                 });
                 app.update_support = Some(Ok(installation.clone()));
@@ -1628,54 +1628,18 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
             // each way Spotifast is installed.
             "update-aur" | "update-homebrew" | "update-apt" | "update-copr" | "update-nixos"
             | "update-deb" | "update-flatpak" | "update-appimage" => {
-                use crate::updates::{Manager, Notice, Origin, Route};
                 let version = "0.18.0";
-                let file = |name: &str| {
-                    format!(
-                        "https://github.com/crmne/spotifast/releases/download/v{version}/{name}"
-                    )
-                };
-                let managed = |manager, command: Option<&str>| Route::Managed {
-                    manager,
-                    command: command.map(str::to_owned),
-                };
-                let route = match surface {
-                    "update-aur" => Some(managed(Manager::Aur, Some("yay -Syu spotifast-bin"))),
-                    "update-homebrew" => Some(managed(
-                        Manager::HomebrewCask,
-                        Some("brew upgrade --cask spotifast"),
-                    )),
-                    "update-apt" => Some(managed(
-                        Manager::Apt,
-                        Some("sudo apt update && sudo apt install --only-upgrade spotifast"),
-                    )),
-                    "update-copr" => Some(Route::Repository { from: Origin::Copr }),
-                    "update-nixos" => Some(managed(Manager::Nix, None)),
-                    "update-deb" => Some(Route::Repository {
-                        from: Origin::Download,
-                    }),
-                    "update-flatpak" => Some(Route::FlatpakBundle {
-                        download: file("spotifast-v0.18.0-x86_64.flatpak"),
-                        command:
-                            "flatpak install --user ~/Downloads/spotifast-v0.18.0-x86_64.flatpak"
-                                .into(),
-                    }),
-                    _ => None,
-                };
-                let reason = if route.is_none() {
+                let reason = if surface == "update-appimage" {
                     crate::updates::Unsupported::NotWritable
                 } else {
                     crate::updates::Unsupported::NotPortable
                 };
                 app.update = Some(crate::updates::Release {
                     version: version.into(),
-                    url: format!("https://github.com/crmne/spotifast/releases/tag/v{version}"),
+                    url: crate::updates::release_page(version),
                     published_at: None,
                 });
-                app.update_support = Some(Err(Notice {
-                    reason: reason.to_string(),
-                    route,
-                }));
+                app.update_support = Some(Err(crate::updates::Notice::from(&reason)));
                 app.show_update = true;
             }
             "personal-app" => app.dialog = Some(Dialog::PersonalAppIntro),
@@ -4100,6 +4064,50 @@ mod tests {
             data.get_temp::<String>(egui::Id::unique("settings-filter"))
                 .unwrap_or_default()
         })
+    }
+
+    #[test]
+    fn motion_update_switches_are_off_until_clicked_and_master_switch_revokes_both() {
+        use egui::accesskit::{Action as AccessibleAction, Role, Toggled};
+        let (ctx, mut app) = accessible_app("motion-update-controls");
+        app.open(Page::Settings);
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("settings-filter"),
+                "K0g1/spotifast".to_owned(),
+            )
+        });
+        let checks = "Automatic update checks";
+        let installs = "Update automatically";
+        for (check_state, install_state, click) in [
+            (Toggled::False, Toggled::False, Some(installs)),
+            (Toggled::True, Toggled::True, Some(checks)),
+            (Toggled::False, Toggled::False, Some(checks)),
+            (Toggled::True, Toggled::False, None),
+        ] {
+            accessible_frame(&ctx, &mut app, vec![]);
+            let tree = accessible_frame(&ctx, &mut app, vec![]);
+            for (label, state) in [(checks, check_state), (installs, install_state)] {
+                let id = accessible_node(&tree, label, Role::CheckBox);
+                let node = &tree.nodes.iter().find(|(found, _)| *found == id).unwrap().1;
+                assert_eq!(node.toggled(), Some(state), "{label}");
+            }
+            if let Some(label) = click {
+                let id = accessible_node(&tree, label, Role::CheckBox);
+                accessible_frame(
+                    &ctx,
+                    &mut app,
+                    vec![accessible_action(id, AccessibleAction::Click, None)],
+                );
+            }
+        }
+        assert!(!app.settings.automatic_updates());
+        assert!(app.settings.check_for_updates);
+        assert!(
+            app.backend.update_requests.lock().unwrap().is_empty(),
+            "demo must remain offline"
+        );
+        app.backend.shutdown();
     }
 
     #[test]

@@ -1257,6 +1257,8 @@ pub struct Backend {
     thread: Option<std::thread::JoinHandle<()>>,
     offline: bool,
     #[cfg(test)]
+    pub(crate) update_requests: std::sync::Mutex<Vec<&'static str>>,
+    #[cfg(test)]
     network_statuses: std::sync::Mutex<Vec<bool>>,
     #[cfg(test)]
     playlist_item_requests: std::sync::Mutex<Vec<(String, u32, u64)>>,
@@ -1362,6 +1364,8 @@ impl Backend {
             thread: Some(thread),
             offline: false,
             #[cfg(test)]
+            update_requests: std::sync::Mutex::new(Vec::new()),
+            #[cfg(test)]
             network_statuses: std::sync::Mutex::new(Vec::new()),
             #[cfg(test)]
             playlist_item_requests: std::sync::Mutex::new(Vec::new()),
@@ -1411,6 +1415,23 @@ impl Backend {
     }
 
     pub fn send(&self, command: Command) {
+        // UI tests inspect update commands without contacting a real
+        // publisher. The transport and signatures use an offline feed in
+        // updates::tests; explicit loopback demos still reach the worker.
+        #[cfg(test)]
+        {
+            let request = match &command {
+                Command::CheckForUpdates { manual, source } if source.is_github() => {
+                    Some(if *manual { "manual" } else { "automatic" })
+                }
+                Command::DownloadUpdate { source, .. } if source.is_github() => Some("download"),
+                _ => None,
+            };
+            if let Some(request) = request {
+                self.update_requests.lock().unwrap().push(request);
+                return;
+            }
+        }
         #[cfg(test)]
         if let Command::StoreLibraryCache(cache) = &command {
             self.library_cache_stores
@@ -2825,8 +2846,7 @@ impl Worker {
                                 && let Some(reason) =
                                     error.downcast_ref::<crate::updates::Unsupported>()
                             {
-                                let notice =
-                                    crate::updates::notice(&updater, reason, &release.version);
+                                let notice = crate::updates::Notice::from(reason);
                                 let _ = events.send(Event::UpdateSupport(Err(notice)));
                             }
                             result
@@ -4517,15 +4537,7 @@ impl Worker {
             let result = usable.and_then(|()| {
                 (|| {
                     let updater = crate::updates::updater(&proxy)?.with_source(source);
-                    // Only a release whose signed checksums verify is
-                    // announced, whether or not this copy can install it.
-                    let Some(release) = updater.check()? else {
-                        return Ok(None);
-                    };
-                    let support = crate::updates::support(&updater, &release).map_err(|error| {
-                        anyhow::anyhow!("Couldn't verify version {}: {error:#}", release.version)
-                    })?;
-                    Ok(Some((release, support)))
+                    crate::updates::check(&updater)
                 })()
                 .map_err(|error: anyhow::Error| format!("{error:#}"))
             });

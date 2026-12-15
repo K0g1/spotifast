@@ -2448,7 +2448,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
     }
 
-    let updates = gettext(locale, "Updates");
+    let updates = format!(
+        "{} · {}",
+        gettext(locale, "Updates"),
+        crate::updates::CONFIG.repository
+    );
     let update_checks = gettext(locale, "Automatic update checks");
     let update_automatically_label = gettext(locale, "Update automatically");
     let update_rows = [
@@ -2471,26 +2475,18 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         any_visible = true;
         section(ui, &palette, &updates, |ui| {
             filtered_row(ui, &palette, &needle, &updates, &update_rows[0], |ui| {
-                if widgets::switch(
-                    ui,
-                    &palette,
-                    &update_checks,
-                    &mut app.settings.check_for_updates,
-                )
-                .changed()
-                {
+                let mut enabled = app.settings.check_for_updates;
+                if widgets::switch(ui, &palette, &update_checks, &mut enabled).changed() {
+                    app.settings.set_update_checks(enabled);
                     changed = true;
                 }
             });
             filtered_row(ui, &palette, &needle, &updates, &update_rows[1], |ui| {
-                if widgets::switch(
-                    ui,
-                    &palette,
-                    &update_automatically_label,
-                    &mut app.settings.update_automatically,
-                )
-                .changed()
+                let mut enabled = app.settings.automatic_updates();
+                if widgets::switch(ui, &palette, &update_automatically_label, &mut enabled)
+                    .changed()
                 {
+                    app.settings.set_automatic_updates(enabled);
                     changed = true;
                 }
             });
@@ -3155,7 +3151,7 @@ mod tests {
         assert_eq!(
             RELEASE_NOTES_URL,
             format!(
-                "https://github.com/crmne/spotifast/releases/tag/v{}",
+                "https://github.com/K0g1/spotifast/releases/tag/v{}",
                 env!("CARGO_PKG_VERSION")
             )
         );
