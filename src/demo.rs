@@ -1620,9 +1620,9 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 ));
                 app.show_update = true;
             }
-            // Settings filtered down to the automatic update switch.
+            // Show both switches and the fork's release origin.
             "settings-updates" => {
-                app.winamp.demo_settings_filter = Some("Update automatically".into());
+                app.winamp.demo_settings_filter = Some(crate::updates::CONFIG.repository.into());
             }
             // The update window of a copy that can't update itself, for
             // each way Spotifast is installed.
