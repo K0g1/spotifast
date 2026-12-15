@@ -55,13 +55,13 @@ def focus_linux(child):
     raise RuntimeError("Xvfb pilot did not acquire focus")
 
 
-def validate_stimulus(ui):
+def validate_stimulus(ui, expected_power=0):
     """Detect invalid focus, collapsed stimuli or raw-input calls with no paint."""
     problems = []
     rows = [dict(zip(ui["columns"], row, strict=True)) for row in ui["frames"]]
     active = [f for f in rows if 5 <= f["t_s"] < 31.4]
     if not active or ui["hidden_hooks"] or any(
-            f["focused"] != 1 or f["visible"] == 0 or f["power_budget"] != 0
+            f["focused"] != 1 or f["visible"] == 0 or f["power_budget"] != expected_power
             for f in active):
         problems.append("unfocused, occluded or power limited")
     if abs(ui["active_hooks"] - len(active)) > 1:
@@ -92,7 +92,7 @@ def validate_stimulus(ui):
     return problems
 
 
-def run_one(binaries, output, arm, cap, trial, pilot, observe=True):
+def run_one(binaries, output, arm, cap, trial, pilot, observe=True, expected_power=0):
     identity = f"{arm}-{cap}-{trial}"
     stem = output / identity
     binary = binaries / f"{arm}.bin"
@@ -161,7 +161,7 @@ def run_one(binaries, output, arm, cap, trial, pilot, observe=True):
             print(error, file=sys.stderr)
             raise RuntimeError(f"{identity}: missing UI trace or exit {child.returncode}")
     ui = json.loads(ui_path.read_text())
-    problems = validate_stimulus(ui)
+    problems = validate_stimulus(ui, expected_power)
     metadata.update(validation_errors=problems, ui_callbacks=len(ui["frames"]),
                     hidden_hooks=ui["hidden_hooks"], active_hooks=ui["active_hooks"])
     stem.with_suffix(".run.json").write_text(json.dumps(metadata, indent=2) + "\n")

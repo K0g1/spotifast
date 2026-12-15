@@ -1,0 +1,59 @@
+name: Motion • Matched lower-cap wake experiment
+
+on:
+  push:
+    branches: ["benchmark/0.18.1-wake"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: motion-wake-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  matched-timers:
+    if: github.repository == 'K0g1/spotifast' && github.ref == 'refs/heads/benchmark/0.18.1-wake'
+    runs-on: xcode-27
+    timeout-minutes: 140
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 3
+      CMAKE_BUILD_PARALLEL_LEVEL: 3
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      PYTHONDONTWRITEBYTECODE: "1"
+      LAB: lab/packaging/macos/benchmark
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: lab
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 6eea16426cd24fa0623a235757bee2d721edbaff
+          path: motion
+          persist-credentials: false
+      - name: Check measurement and rejection logic
+        run: |
+          python3 -c 'import sys; assert sys.version_info >= (3, 11), sys.version'
+          python3 -B -m unittest discover -s "$LAB" -p 'test_*.py'
+          python3 -B -m unittest discover -s "$LAB/wake" -p 'test_*.py'
+      - name: Run both isolated pacers on this host
+        run: python3 -B "$LAB/wake/run.py" motion results
+      - name: Record the acceptance decision
+        if: always()
+        run: |
+          if test -s results/summary.md; then
+            cat results/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Preserve numeric samples and summary only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: motion-wake-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            results/**/*.json
+            results/summary.md
+          if-no-files-found: warn
+          retention-days: 7
