@@ -1,0 +1,81 @@
+name: Motion • Native display benchmark
+
+on:
+  push:
+    branches: ["benchmark/0.18.1-native"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Independent of every packaging workflow. No signed artifacts or release jobs.
+concurrency:
+  group: motion-telemetry-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  paired-trials:
+    if: github.repository == 'K0g1/spotifast' && github.ref == 'refs/heads/benchmark/0.18.1-native'
+    runs-on: xcode-27
+    timeout-minutes: 210
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 3
+      CMAKE_BUILD_PARALLEL_LEVEL: 3
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      PYTHONDONTWRITEBYTECODE: "1"
+      LAB: lab/packaging/macos/benchmark
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: lab
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: crmne/spotifast
+          ref: fbda30df6d7420b8bb07d1541c69455cc2005bdd
+          path: stock
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 7e13080b981409ace88acc4116602f823eab9222
+          path: motion
+          persist-credentials: false
+      - name: Check the measurement logic
+        run: |
+          python3 -c 'import sys; assert sys.version_info >= (3, 11), sys.version'
+          python3 -m unittest discover -s "$LAB" -p 'test_*.py'
+      - name: Build isolated arm64 demo apps from pinned source
+        run: python3 "$LAB/build.py" stock motion "$RUNNER_TEMP/motion-pair" results
+      - name: Exercise both releases on this VM
+        run: python3 "$LAB/trials.py" "$RUNNER_TEMP/motion-pair" results
+      - name: Distinguish app callbacks, screen periods and drawable presentations
+        if: always()
+        run: |
+          test -f results/build.json || exit 1
+          status=0
+          python3 "$LAB/report.py" results --strict --expect-pairs 4 --expect-caps 30 60 120 || status=1
+          if test -s results/summary.md; then
+            cat results/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          test -d results/controls || exit 1
+          python3 "$LAB/report.py" results/controls --strict --expect-pairs 1 || status=1
+          if test -s results/controls/summary.md; then
+            printf '\n## Observer-free control pair\n\n' >> "$GITHUB_STEP_SUMMARY"
+            cat results/controls/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
+      - name: Keep raw numeric samples and summaries only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: motion-native-timing-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            results/*.json
+            results/*.tsv
+            results/summary.md
+            results/controls/*.json
+            results/controls/summary.md
+          if-no-files-found: warn
+          retention-days: 7
