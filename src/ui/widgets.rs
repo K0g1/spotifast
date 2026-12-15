@@ -3588,20 +3588,42 @@ pub fn search_field(
             egui::StrokeKind::Inside,
         );
     }
-    let icon_rect =
-        Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), Vec2::splat(16.0));
+    // On a narrow bar keep the caret and Clear available. The ordinary
+    // pill still has its roomy, fixed insets; only compact fields tighten.
+    let compact = width < 120.0;
+    let icon_x = if compact { 12.0 } else { 18.0 };
+    let leading = if compact { 24.0 } else { 34.0 };
+    let trailing = if !compact {
+        30.0
+    } else if text.is_empty() {
+        6.0
+    } else {
+        25.0
+    };
+    let icon_rect = Rect::from_center_size(
+        pos2(rect.left() + icon_x, rect.center().y),
+        Vec2::splat(16.0),
+    );
     Icon::Search
         .image(palette.secondary, 16.0)
         .paint_at(ui, icon_rect);
     let field_rect = Rect::from_min_max(
-        pos2(rect.left() + 34.0, rect.top() + 1.0),
-        pos2(rect.right() - 30.0, rect.bottom() - 1.0),
+        pos2((rect.left() + leading).min(rect.right()), rect.top() + 1.0),
+        pos2(
+            (rect.right() - trailing)
+                .max(rect.left() + leading)
+                .min(rect.right()),
+            rect.bottom() - 1.0,
+        ),
     );
     let mut child = ui.new_child(
         UiBuilder::new()
             .max_rect(field_rect)
             .layout(Layout::left_to_right(Align::Center)),
     );
+    if compact {
+        child.set_clip_rect(child.clip_rect().intersect(field_rect));
+    }
     // A right-to-left query is shown in reading order. The glyphs stay in
     // the buffer's order, flagged by direction, so the caret follows them.
     let text_color = palette.text;
@@ -3637,7 +3659,10 @@ pub fn search_field(
         // the child's top edge, dropping the glyph below the midline.
         let clear_size = 15.0;
         let clear_rect = Rect::from_center_size(
-            pos2(rect.right() - 17.0, rect.center().y),
+            pos2(
+                rect.right() - if compact { 13.5 } else { 17.0 },
+                rect.center().y,
+            ),
             Vec2::splat(clear_size + theme::ICON_BUTTON_PAD),
         );
         let mut clear = ui.new_child(

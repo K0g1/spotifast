@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use egui::{Align, CornerRadius, Galley, Layout, Sense, Vec2, pos2, vec2};
+use egui::{Align, CornerRadius, Galley, Layout, Sense, UiBuilder, Vec2, pos2, vec2};
 
 use crate::api::models::pick_image;
 use crate::app::App;
@@ -43,7 +43,14 @@ const RIGHT_CONTROLS_WIDTH: f32 =
 
 /// What precedes the field until the bar has drawn once: the page padding,
 /// the back and forward buttons and the gaps after them.
-const LEAD_GUESS: f32 = super::widgets::PAGE_PADDING + 2.0 * 32.0 + 3.0 * ITEM_SPACING + 8.0;
+const NAV_BUTTON_SIZE: f32 = 32.0;
+const NAV_HISTORY_WIDTH: f32 = 2.0 * (NAV_BUTTON_SIZE + ITEM_SPACING);
+const COMPACT_SEARCH_MIN: f32 = 60.0;
+const LEAD_GUESS: f32 = super::widgets::PAGE_PADDING + NAV_HISTORY_WIDTH + 8.0;
+// With the library hidden, the bar also carries the library and Home buttons.
+const LIBRARY_CONTROL_WIDTH: f32 = 2.0 * (NAV_BUTTON_SIZE + ITEM_SPACING) + 2.0;
+const COMPACT_RIGHT_WIDTH: f32 = super::widgets::PAGE_PADDING + AVATAR_SIZE;
+const FIELD_GAP: f32 = 4.0;
 /// A badge collapsed to its icon: a square as tall as its 12.5 pt label.
 const BADGE_CHIP: f32 = 15.0 + BADGE_PADDING_Y;
 
@@ -56,10 +63,23 @@ fn lead_id() -> egui::Id {
 /// both badges as icons. Counting them even while they are away keeps the
 /// panels and the window from changing width as they come and go.
 pub fn least_width(ctx: &egui::Context) -> f32 {
-    let lead = ctx
-        .data(|data| data.get_temp(lead_id()))
-        .unwrap_or(LEAD_GUESS);
-    least_width_after(lead)
+    least_width_for_library(ctx, None)
+}
+
+fn measured_lead(ctx: &egui::Context) -> (f32, f32) {
+    ctx.data(|data| data.get_temp(lead_id()))
+        .unwrap_or((LEAD_GUESS, 1.0))
+}
+
+/// The normal one-row layout's minimum, using this frame's visible library
+/// width. The window's own minimum may use the settled target instead.
+pub(super) fn least_width_for_library(ctx: &egui::Context, fraction: Option<f32>) -> f32 {
+    let (lead, measured_fraction) = measured_lead(ctx);
+    least_width_after(lead + library_controls_width(fraction.unwrap_or(measured_fraction)))
+}
+
+fn library_controls_width(fraction: f32) -> f32 {
+    LIBRARY_CONTROL_WIDTH * (1.0 - fraction)
 }
 
 fn least_width_after(lead: f32) -> f32 {
@@ -70,29 +90,66 @@ fn least_width_after(lead: f32) -> f32 {
         + 2.0 * (ITEM_SPACING + BADGE_CHIP)
 }
 
+/// Tuck away the redundant Settings icon first, then the low-frequency
+/// view controls, and only finally the device/update/status chips.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Trailing {
+    All,
+    NoSettings,
+    StatusOnly,
+    AccountOnly,
+}
+
+impl Trailing {
+    fn actions_in_menu(self) -> bool {
+        matches!(self, Self::StatusOnly | Self::AccountOnly)
+    }
+}
+
 /// How the top bar divides itself for one window width.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct TopbarFit {
-    /// How wide the search field may be.
     search: f32,
-    /// Whether the badges have the room to spell themselves out.
     labels: bool,
+    trailing: Trailing,
+    second_row: bool,
 }
 
 /// Divide the bar. The search field keeps the half it has always had, but
-/// never so much that the right end has to reach over it, and the badges
-/// fall back to their icons before the field shrinks past reading size.
-///
-/// `labelled` and `icons` are what the badges ask for with and without their
-/// text, each already including the spacing that precedes it.
-fn topbar_fit(room: f32, controls: f32, labelled: f32, icons: f32) -> TopbarFit {
-    // SEARCH_IDEAL is above SEARCH_FLOOR, so the clamp below is well ordered.
-    let ideal = (room * 0.5).clamp(SEARCH_IDEAL, SEARCH_MAX);
-    let labels = room - controls - labelled >= SEARCH_FLOOR;
-    let badges = if labels { labelled } else { icons };
+/// never so much that the right end has to reach over it. The search width
+/// stays continuous as secondary actions move into the account menu.
+fn topbar_fit(room: f32, controls: f32, labelled: f32, icons: f32, visualizer: bool) -> TopbarFit {
+    if room >= controls + icons + SEARCH_MIN {
+        let ideal = (room * 0.5).clamp(SEARCH_IDEAL, SEARCH_MAX);
+        let labels = room - controls - labelled >= SEARCH_FLOOR;
+        let badges = if labels { labelled } else { icons };
+        return TopbarFit {
+            search: (room - controls - badges).clamp(SEARCH_MIN, ideal),
+            labels,
+            trailing: Trailing::All,
+            second_row: false,
+        };
+    }
+    let button = ICON_BUTTON_SIZE + ITEM_SPACING;
+    let all_buttons = button * if visualizer { 3.0 } else { 2.0 };
+    let trailing = if room >= controls - button + icons + SEARCH_MIN {
+        Trailing::NoSettings
+    } else if room >= controls - all_buttons + icons + SEARCH_MIN {
+        Trailing::StatusOnly
+    } else {
+        Trailing::AccountOnly
+    };
+    let remaining = room - COMPACT_RIGHT_WIDTH - FIELD_GAP;
+    let second_row = trailing == Trailing::AccountOnly && remaining < COMPACT_SEARCH_MIN;
     TopbarFit {
-        search: (room - controls - badges).clamp(SEARCH_MIN, ideal),
-        labels,
+        search: if second_row {
+            0.0
+        } else {
+            remaining.min(SEARCH_MIN)
+        },
+        labels: false,
+        trailing,
+        second_row,
     }
 }
 
@@ -204,13 +261,25 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let locale = app.locale;
     let width = ui.available_width();
+    let content_rect = ui.ctx().content_rect();
+    // A short split viewport can be physically smaller than the app's
+    // minimum at an enlarged zoom. Keep its second row in one place even
+    // during a panel slide, instead of pushing page content down mid-slide.
+    let stacked =
+        content_rect.width() < crate::window::MAIN_MIN_SIZE[0] && app.settings.sidebar_visible;
     // During a slide the caption buttons can span the page and the
     // right panel. Leave room for the part still over the page.
     let mut footprint = fastframe_titlebar::footprint(ui.ctx(), theme::CUSTOM_TOP_BAR_HEIGHT);
-    let beside = (ui.ctx().content_rect().right() - ui.max_rect().right()).max(0.0);
+    let beside = (content_rect.right() - ui.max_rect().right()).max(0.0);
     footprint.right = (footprint.right - beside).max(0.0);
     let mut window_controls = super::controls_reservation(footprint, false, false, width);
-    if !app.settings.sidebar_visible {
+    let library_fraction = if app.settings.sidebar_visible {
+        1.0
+    } else {
+        0.0
+    };
+    let library_controls = library_controls_width(library_fraction);
+    if library_controls > 0.0 {
         window_controls.topbar_top = window_controls
             .topbar_top
             .max(super::linux_left_controls_inset(ui.ctx()));
@@ -236,57 +305,45 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         0.0
     };
     ui.add_space(window_controls.topbar_top + top_padding);
-    ui.allocate_ui_with_layout(
+    let padding = super::widgets::PAGE_PADDING.min(width / 8.0);
+    // At very high zoom a tiled page can be narrower than three buttons.
+    // Keep history available in the same menu that holds the other tools.
+    let nav_in_menu = width - 2.0 * padding - window_controls.topbar_width - library_controls
+        < NAV_HISTORY_WIDTH + AVATAR_SIZE + 8.0;
+    let layout = ui.allocate_ui_with_layout(
         vec2(width, content_height - top_padding),
         Layout::left_to_right(Align::Center),
         |ui| {
-            ui.add_space(super::widgets::PAGE_PADDING);
+            ui.add_space(padding);
             ui.spacing_mut().item_spacing.x = ITEM_SPACING;
-            if !app.settings.sidebar_visible {
-                if nav_button(
+            library_nav(app, ui, library_controls);
+            if !nav_in_menu
+                && nav_button(
                     ui,
                     &palette,
-                    Icon::PanelLeft,
-                    true,
-                    super::keys::platform_shortcut(
-                        &gettext(locale, "Show sidebar (Ctrl+B)"),
-                        &gettext(locale, "Show sidebar (Cmd+B)"),
-                    ),
+                    Icon::ChevronLeft,
+                    app.can_go_back(),
+                    &gettext(locale, "Back"),
                 )
                 .clicked()
-                {
-                    app.actions.push(Action::ToggleSidebar);
-                }
-                ui.add_space(2.0);
-            }
-            if !app.settings.sidebar_visible
-                && nav_button(ui, &palette, Icon::House, true, &gettext(locale, "Home")).clicked()
-            {
-                app.actions.push(Action::Open(Page::Home));
-            }
-            if nav_button(
-                ui,
-                &palette,
-                Icon::ChevronLeft,
-                app.can_go_back(),
-                &gettext(locale, "Back"),
-            )
-            .clicked()
             {
                 app.actions.push(Action::Back);
             }
-            if nav_button(
-                ui,
-                &palette,
-                Icon::ChevronRight,
-                app.can_go_forward(),
-                &gettext(locale, "Forward"),
-            )
-            .clicked()
+            if !nav_in_menu
+                && nav_button(
+                    ui,
+                    &palette,
+                    Icon::ChevronRight,
+                    app.can_go_forward(),
+                    &gettext(locale, "Forward"),
+                )
+                .clicked()
             {
                 app.actions.push(Action::Forward);
             }
-            ui.add_space(8.0);
+            if !nav_in_menu {
+                ui.add_space(8.0);
+            }
 
             // The badges sit at the right end but grow with their text, so
             // measure them here, before the search field takes its share.
@@ -333,8 +390,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 badge_width(device_galley.as_ref(), DEVICE_BADGE_PADDING, labels)
                     + badge_width(update_galley.as_ref(), UPDATE_BADGE_PADDING, labels)
             };
+            let visualizer = app.visualizers_available();
             let controls = RIGHT_CONTROLS_WIDTH
-                - if !app.visualizers_available() {
+                - if !visualizer {
                     ICON_BUTTON_SIZE + ITEM_SPACING
                 } else {
                     0.0
@@ -354,71 +412,38 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             // What sits before the field: the page padding, the navigation
             // buttons, and any window buttons. The panels beside the page
             // keep room for it (`least_width`).
-            let lead = width - ui.available_width() + window_controls.topbar_width;
-            ui.ctx().data_mut(|data| data.insert_temp(lead_id(), lead));
-            let fit = topbar_fit(search_room, controls, badges(true), badges(false));
-            let search_width = fit.search;
-            let id = egui::Id::unique("global-search");
-            let before = app.search.query.clone();
-            if app.search.focus_requested {
-                app.search.focus_requested = false;
-                // As in browsers, select the query on focus so typing replaces
-                // it. Apply the selection before the field draws: egui handles
-                // typed text inside `TextEdit::show`, so a character arriving
-                // this frame must already see the selection.
-                let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-                let end = app.search.query.chars().count();
-                if end > 0 {
-                    state
-                        .cursor
-                        .set_char_range(Some(egui::text::CCursorRange::two(
-                            egui::text::CCursor::new(0),
-                            egui::text::CCursor::new(end),
-                        )));
-                    state.store(ui.ctx(), id);
-                }
-                ui.memory_mut(|memory| memory.request_focus(id));
-            }
-            let selected = egui::TextEdit::load_state(ui.ctx(), id)
-                .and_then(|state| state.cursor.char_range())
-                .is_some_and(|range| !range.is_empty());
-            let response = super::widgets::search_field(
-                ui,
-                &palette,
-                app.locale,
-                id,
-                &mut app.search.query,
-                &gettext(locale, "What do you want to play?"),
-                search_width,
+            let lead = width - ui.available_width()
+                + window_controls.topbar_width
+                + super::widgets::PAGE_PADDING
+                - padding
+                + if nav_in_menu {
+                    NAV_HISTORY_WIDTH + 8.0
+                } else {
+                    0.0
+                };
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(lead_id(), (lead - library_controls, library_fraction));
+            });
+            let planned_room = search_room + if stacked { SEARCH_MIN } else { 0.0 };
+            let mut fit = topbar_fit(
+                planned_room,
+                controls,
+                badges(true),
+                badges(false),
+                visualizer,
             );
-            // Clear empties the field and hands it focus in the same frame.
-            // Neither should leave the page: only typing a query does.
-            let cleared = app.search.query.is_empty() && !before.is_empty();
-            if response.gained_focus() && !cleared && !matches!(app.page(), Page::Search) {
-                app.actions.push(Action::Open(Page::Search));
+            if stacked {
+                fit.search = 0.0;
+                fit.second_row = true;
             }
-            if app.search.query != before {
-                // Typing over a selection, or emptying the field, starts a
-                // new query rather than editing the last one.
-                if selected || app.search.query.is_empty() {
-                    app.actions.push(Action::EndSearchRun);
-                }
-                app.search.typed_at = Some(std::time::Instant::now());
-                if !cleared && !matches!(app.page(), Page::Search) {
-                    app.actions.push(Action::Open(Page::Search));
-                }
-            }
-            if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
-                let query = app.search.query.clone();
-                app.actions.push(Action::Search(query));
-            }
-            if response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
-                response.surrender_focus();
+            let overflow = fit.trailing != Trailing::All || nav_in_menu;
+            if !fit.second_row {
+                search(app, ui, fit.search);
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(window_controls.topbar_width);
-                ui.add_space(super::widgets::PAGE_PADDING);
+                ui.add_space(padding);
                 // Account.
                 let (name, avatar) = app
                     .user
@@ -430,8 +455,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         )
                     })
                     .unwrap_or_default();
-                let (rect, response) =
-                    ui.allocate_exact_size(Vec2::splat(AVATAR_SIZE), Sense::click());
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(AVATAR_SIZE), Sense::hover());
+                let response =
+                    ui.interact(rect, egui::Id::unique("topbar-account"), Sense::click());
                 let account_label = if name.is_empty() {
                     gettext(locale, "Account")
                 } else {
@@ -477,8 +503,29 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         }
                     }
                 }
+                if overflow {
+                    // The overflow cue stays attached to the account button
+                    // rather than occupying more space in a narrow header.
+                    let center = rect.right_bottom() - vec2(5.0, 5.0);
+                    let active = fit.trailing == Trailing::AccountOnly
+                        && (update.is_some() || device_galley.is_some() || !app.network_reachable);
+                    let (fill, foreground) = if active {
+                        (palette.accent, palette.on_accent)
+                    } else {
+                        (palette.surface_hover, palette.text)
+                    };
+                    ui.painter().circle_filled(center, 7.0, palette.surface);
+                    ui.painter().circle_filled(center, 6.0, fill);
+                    theme::paint_icon(
+                        ui,
+                        Icon::Ellipsis,
+                        egui::Rect::from_center_size(center, Vec2::splat(10.0)),
+                        10.0,
+                        foreground,
+                    );
+                }
                 theme::focus_ring(ui, &response);
-                let response = response.on_hover_text(&name);
+                let response = response.on_hover_text(account_label.as_ref());
                 fastframe_ui::Menu::new()
                     .min_width(200.0)
                     .max_width(200.0)
@@ -516,6 +563,19 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         ) {
                             app.actions.push(Action::Open(Page::Settings));
                         }
+                        if fit.trailing.actions_in_menu() || nav_in_menu {
+                            compact_actions(app, ui, fit.trailing.actions_in_menu(), nav_in_menu);
+                        }
+                        if fit.trailing == Trailing::AccountOnly {
+                            compact_status(
+                                app,
+                                ui,
+                                device_icon,
+                                device_galley.as_ref().map(|galley| galley.text()),
+                                update_galley.as_ref().map(|galley| galley.text()),
+                                activity,
+                            );
+                        }
                         if super::widgets::menu_item(
                             ui,
                             &palette,
@@ -535,6 +595,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             app.actions.push(Action::SignOut);
                         }
                     });
+                if fit.trailing == Trailing::AccountOnly {
+                    return;
+                }
                 if !app.network_reachable {
                     ui.add_space(4.0);
                     let (rect, response) =
@@ -566,19 +629,21 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     ));
                 }
                 ui.add_space(4.0);
-                if theme::icon_button(
-                    ui,
-                    Icon::Settings,
-                    ICON_BUTTON_ICON,
-                    palette.secondary,
-                    palette.text,
-                    &gettext(locale, "Settings"),
-                )
-                .clicked()
+                if fit.trailing == Trailing::All
+                    && theme::icon_button(
+                        ui,
+                        Icon::Settings,
+                        ICON_BUTTON_ICON,
+                        palette.secondary,
+                        palette.text,
+                        &gettext(locale, "Settings"),
+                    )
+                    .clicked()
                 {
                     app.actions.push(Action::Open(Page::Settings));
                 }
-                if app.visualizers_available()
+                if !fit.trailing.actions_in_menu()
+                    && visualizer
                     && theme::icon_button(
                         ui,
                         Icon::AudioLines,
@@ -598,18 +663,19 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 {
                     app.actions.push(Action::ToggleWinampMilkdrop);
                 }
-                if theme::icon_button(
-                    ui,
-                    Icon::Shrink,
-                    ICON_BUTTON_ICON,
-                    palette.secondary,
-                    palette.text,
-                    super::keys::platform_shortcut(
-                        &gettext(locale, "Mini player (Ctrl+M)"),
-                        &gettext(locale, "Mini player (Cmd+Shift+M)"),
-                    ),
-                )
-                .clicked()
+                if !fit.trailing.actions_in_menu()
+                    && theme::icon_button(
+                        ui,
+                        Icon::Shrink,
+                        ICON_BUTTON_ICON,
+                        palette.secondary,
+                        palette.text,
+                        super::keys::platform_shortcut(
+                            &gettext(locale, "Mini player (Ctrl+M)"),
+                            &gettext(locale, "Mini player (Cmd+Shift+M)"),
+                        ),
+                    )
+                    .clicked()
                 {
                     app.actions.push(Action::ToggleWinampWindow);
                 }
@@ -668,8 +734,227 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     app.actions.push(Action::ShowUpdate);
                 }
             });
+            fit
         },
     );
+    if layout.inner.second_row {
+        let padding = super::widgets::PAGE_PADDING.min(width * 0.1);
+        ui.allocate_ui_with_layout(vec2(width, 38.0), Layout::left_to_right(Align::Min), |ui| {
+            ui.add_space(padding);
+            search(app, ui, (width - 2.0 * padding).max(1.0));
+        });
+    }
+}
+
+fn search(app: &mut App, ui: &mut egui::Ui, search_width: f32) {
+    let palette = app.palette;
+    let locale = app.locale;
+    let id = egui::Id::unique("global-search");
+    let before = app.search.query.clone();
+    if app.search.focus_requested {
+        app.search.focus_requested = false;
+        // As in browsers, select the query on focus so typing replaces
+        // it. Apply the selection before the field draws: egui handles
+        // typed text inside `TextEdit::show`, so a character arriving
+        // this frame must already see the selection.
+        let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+        let end = app.search.query.chars().count();
+        if end > 0 {
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(0),
+                    egui::text::CCursor::new(end),
+                )));
+            state.store(ui.ctx(), id);
+        }
+        ui.memory_mut(|memory| memory.request_focus(id));
+    }
+    let selected = egui::TextEdit::load_state(ui.ctx(), id)
+        .and_then(|state| state.cursor.char_range())
+        .is_some_and(|range| !range.is_empty());
+    let response = super::widgets::search_field(
+        ui,
+        &palette,
+        app.locale,
+        id,
+        &mut app.search.query,
+        &gettext(locale, "What do you want to play?"),
+        search_width,
+    );
+    // Clear empties the field and hands it focus in the same frame.
+    // Neither should leave the page: only typing a query does.
+    let cleared = app.search.query.is_empty() && !before.is_empty();
+    if response.gained_focus() && !cleared && !matches!(app.page(), Page::Search) {
+        app.actions.push(Action::Open(Page::Search));
+    }
+    if app.search.query != before {
+        // Typing over a selection, or emptying the field, starts a
+        // new query rather than editing the last one.
+        if selected || app.search.query.is_empty() {
+            app.actions.push(Action::EndSearchRun);
+        }
+        app.search.typed_at = Some(std::time::Instant::now());
+        if !cleared && !matches!(app.page(), Page::Search) {
+            app.actions.push(Action::Open(Page::Search));
+        }
+    }
+    if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+        let query = app.search.query.clone();
+        app.actions.push(Action::Search(query));
+    }
+    if response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+        response.surrender_focus();
+    }
+}
+
+fn library_nav(app: &mut App, ui: &mut egui::Ui, width: f32) {
+    let origin = ui.cursor().min;
+    ui.add_space(width);
+    if width <= 0.0 {
+        ui.skip_ahead_auto_ids(1);
+        return;
+    }
+    let layout = Layout::left_to_right(Align::Center);
+    let rect =
+        egui::Rect::from_min_size(origin, vec2(LIBRARY_CONTROL_WIDTH, ui.available_height()));
+    let mut nav = ui.new_child(
+        UiBuilder::new()
+            .id_salt("topbar-library")
+            .max_rect(rect)
+            .layout(layout),
+    );
+    nav.set_clip_rect(nav.clip_rect().intersect(egui::Rect::from_min_size(
+        origin,
+        vec2(width, rect.height()),
+    )));
+    nav.multiply_opacity(width / LIBRARY_CONTROL_WIDTH);
+    let palette = app.palette;
+    let locale = app.locale;
+    if nav_button(
+        &mut nav,
+        &palette,
+        Icon::PanelLeft,
+        width >= NAV_BUTTON_SIZE && !app.settings.sidebar_visible,
+        super::keys::platform_shortcut(
+            &gettext(locale, "Show sidebar (Ctrl+B)"),
+            &gettext(locale, "Show sidebar (Cmd+B)"),
+        ),
+    )
+    .clicked()
+    {
+        app.actions.push(Action::ToggleSidebar);
+    }
+    nav.add_space(2.0);
+    if nav_button(
+        &mut nav,
+        &palette,
+        Icon::House,
+        width >= LIBRARY_CONTROL_WIDTH - ITEM_SPACING,
+        &gettext(locale, "Home"),
+    )
+    .clicked()
+    {
+        app.actions.push(Action::Open(Page::Home));
+    }
+}
+
+fn compact_actions(app: &mut App, menu: &mut fastframe_ui::MenuUi<'_>, views: bool, history: bool) {
+    let locale = app.locale;
+    let palette = app.palette;
+    if history {
+        for (icon, name, enabled, action) in [
+            (Icon::ChevronLeft, "Back", app.can_go_back(), Action::Back),
+            (
+                Icon::ChevronRight,
+                "Forward",
+                app.can_go_forward(),
+                Action::Forward,
+            ),
+        ] {
+            if super::widgets::menu_item_enabled(
+                menu,
+                &palette,
+                Some(icon),
+                &gettext(locale, name),
+                enabled,
+            ) {
+                app.actions.push(action);
+            }
+        }
+    }
+    if views {
+        for (icon, label, action) in [
+            (
+                Icon::Shrink,
+                super::keys::platform_shortcut(
+                    &gettext(locale, "Mini player (Ctrl+M)"),
+                    &gettext(locale, "Mini player (Cmd+Shift+M)"),
+                ),
+                Action::ToggleWinampWindow,
+            ),
+            (
+                Icon::AudioLines,
+                super::keys::platform_shortcut(
+                    &gettext(locale, "MilkDrop visualiser (Ctrl+Shift+K)"),
+                    &gettext(locale, "MilkDrop visualiser (Cmd+Shift+K)"),
+                ),
+                Action::ToggleWinampMilkdrop,
+            ),
+        ] {
+            if (icon != Icon::AudioLines || app.visualizers_available())
+                && super::widgets::menu_item(menu, &palette, Some(icon), label)
+            {
+                app.actions.push(action);
+            }
+        }
+    }
+    super::widgets::menu_separator(menu, &palette);
+}
+
+fn compact_status(
+    app: &mut App,
+    menu: &mut fastframe_ui::MenuUi<'_>,
+    device_icon: Icon,
+    device: Option<&str>,
+    update: Option<&str>,
+    activity: Option<BackgroundActivity>,
+) {
+    let locale = app.locale;
+    let palette = app.palette;
+    for (icon, label, action) in [
+        (device_icon, device, Action::ToggleDevicesPopup),
+        (Icon::Info, update, Action::ShowUpdate),
+    ] {
+        if let Some(label) = label
+            && super::widgets::menu_item(menu, &palette, Some(icon), label)
+        {
+            app.actions.push(action);
+        }
+    }
+    if !app.network_reachable {
+        super::widgets::menu_item_enabled(
+            menu,
+            &palette,
+            Some(Icon::WifiOff),
+            &gettext(
+                locale,
+                "Spotifast is offline. Reconnecting automatically when connection returns.",
+            ),
+            false,
+        );
+    }
+    if let Some(activity) = activity {
+        let label = match activity {
+            BackgroundActivity::Library => gettext(locale, "Updating your library…"),
+            BackgroundActivity::Updates => gettext(locale, "Checking for updates…"),
+            BackgroundActivity::Spotify => gettext(locale, "Waiting for Spotify…"),
+        };
+        // The same feedback is available in a compact window without an
+        // extra permanently repainting spinner.
+        super::widgets::menu_item_enabled(menu, &palette, None, &label, false);
+    }
+    super::widgets::menu_separator(menu, &palette);
 }
 
 fn capitalize(text: &str) -> String {
@@ -683,6 +968,10 @@ fn capitalize(text: &str) -> String {
 #[cfg(test)]
 mod topbar_fit_tests {
     use super::*;
+
+    fn topbar_fit(room: f32, controls: f32, labelled: f32, icons: f32) -> TopbarFit {
+        super::topbar_fit(room, controls, labelled, icons, true)
+    }
 
     // What the badges measure on a bar showing "Playing on MacBook de Luis"
     // and "Update to 0.7.1", each including the spacing before it.
@@ -759,6 +1048,156 @@ mod topbar_fit_tests {
         assert!(!fit.labels);
         assert_eq!(fit.search, SEARCH_MIN);
         assert!(controls + CHIP * 2.0 + fit.search <= room);
+    }
+
+    #[test]
+    fn compact_layout_keeps_hit_targets_separate_at_every_width() {
+        let controls = RIGHT_CONTROLS_WIDTH + ICON_BUTTON_SIZE + 4.0 + SPINNER_SIZE + ITEM_SPACING;
+        for room in 60..=1800 {
+            let room = f32::from(room as u16);
+            let fit = topbar_fit(room, controls, DEVICE + UPDATE, CHIP * 2.0);
+            let button = ICON_BUTTON_SIZE + ITEM_SPACING;
+            let right = match fit.trailing {
+                Trailing::All => {
+                    controls
+                        + if fit.labels {
+                            DEVICE + UPDATE
+                        } else {
+                            CHIP * 2.0
+                        }
+                }
+                Trailing::NoSettings => controls - button + CHIP * 2.0,
+                Trailing::StatusOnly => controls - 3.0 * button + CHIP * 2.0,
+                Trailing::AccountOnly => COMPACT_RIGHT_WIDTH,
+            };
+            assert!(fit.search + right <= room, "{fit:?}, {room}, {right}");
+            if fit.second_row {
+                assert_eq!(fit.trailing, Trailing::AccountOnly);
+                assert_eq!(fit.search, 0.0);
+            } else {
+                assert!(fit.search >= COMPACT_SEARCH_MIN);
+            }
+        }
+        let threshold = controls + CHIP * 2.0 + SEARCH_MIN;
+        assert_eq!(
+            topbar_fit(threshold - 0.5, controls, DEVICE + UPDATE, CHIP * 2.0).search,
+            topbar_fit(threshold, controls, DEVICE + UPDATE, CHIP * 2.0).search,
+            "Moving secondary actions to the account menu never jumps Search",
+        );
+    }
+
+    #[test]
+    fn collection_split_layout_keeps_search_and_account_available() {
+        let directory =
+            std::env::temp_dir().join(format!("motion-compact-topbar-{}", std::process::id()));
+        let mut app = App::new(
+            &crate::backend::Waker::default(),
+            crate::paths::AppDirs {
+                config: directory.join("config"),
+                state: directory.join("state"),
+                cache: directory.join("cache"),
+            },
+            crate::settings::Settings::default(),
+            crate::app::AppOptions {
+                media_controls: false,
+                tray: false,
+                restore_sign_in: false,
+                autostart: false,
+            },
+        );
+        let ctx = egui::Context::default();
+        let mut step = 0;
+        let mut draw = |app: &mut App, width, events| {
+            step += 1;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 650.0),
+                    )),
+                    time: Some(f64::from(step) / 60.0),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.frame_ui(ui),
+            );
+            out.textures_delta.clear();
+        };
+        app.attach(&ctx);
+        crate::demo::populate(&mut app);
+        crate::demo::apply_flags(&mut app, Some("playlist:pl1"), Some("friends,update,dark"));
+        app.settings.sidebar_width = 400.0;
+        app.settings.queue_width = 450.0;
+        app.network_reachable = false;
+        for reduced in [false, true] {
+            app.motion.set(reduced);
+            crate::motion::apply(&ctx, reduced);
+            for width in [
+                760.,
+                840.,
+                900.,
+                960.,
+                1200.,
+                960. / 1.25,
+                900. / 1.25,
+                900. / 1.5,
+            ] {
+                for _ in 0..3 {
+                    draw(&mut app, width, vec![]);
+                }
+                let search = ctx
+                    .read_response(egui::Id::unique("global-search"))
+                    .expect("search exists");
+                let account = ctx
+                    .read_response(egui::Id::unique("topbar-account"))
+                    .expect("account exists");
+                let sidebar = egui::containers::panel::PanelState::load(
+                    &ctx,
+                    crate::ui::root_panel_id("sidebar"),
+                )
+                .unwrap()
+                .outer_rect;
+                let drawer = egui::containers::panel::PanelState::load(
+                    &ctx,
+                    crate::ui::root_panel_id("friends-panel"),
+                )
+                .unwrap()
+                .outer_rect;
+                assert!(
+                    search.interact_rect.width() >= 11.0,
+                    "{width} (reduced: {reduced}): usable search rect {:?}",
+                    search.interact_rect
+                );
+                assert!(
+                    account.interact_rect.width() >= 30.0,
+                    "{width}: {:?}",
+                    account.interact_rect
+                );
+                assert!(
+                    !search.interact_rect.intersects(account.interact_rect),
+                    "{width}: search and account overlap: {:?} vs {:?}",
+                    search.interact_rect,
+                    account.interact_rect
+                );
+                for rect in [search.interact_rect, account.interact_rect] {
+                    assert!(
+                        rect.left() >= sidebar.right() - 1.0,
+                        "{width}: sidebar overlaps {rect:?}"
+                    );
+                    assert!(
+                        rect.right() <= drawer.left() + 1.0,
+                        "{width}: drawer overlaps {rect:?}"
+                    );
+                }
+            }
+        }
+        let search = egui::Id::unique("global-search");
+        app.search.focus_requested = true;
+        draw(&mut app, 1200.0, vec![]);
+        assert!(ctx.memory(|memory| memory.has_focus(search)));
+        draw(&mut app, 720.0, vec![egui::Event::Text("Stone".into())]);
+        assert!(ctx.memory(|memory| memory.has_focus(search)));
+        assert_eq!(app.search.query, "Stone");
     }
 
     #[test]
