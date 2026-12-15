@@ -2253,6 +2253,36 @@ mod ordering_tests {
     }
 
     #[test]
+    fn empty_folders_reappear_after_loading_and_deep_closed_folders_stay_closed() {
+        use crate::player::RootlistEntry::{FolderEnd, FolderStart, Playlist};
+        let mut app = app("projection-loading");
+        app.rootlist = (0..300)
+            .map(|i| FolderStart {
+                id: i.to_string(),
+                name: format!("Folder {i}"),
+            })
+            .collect();
+        app.rootlist.push(Playlist(uri("a")));
+        app.rootlist.extend((0..300).map(|_| FolderEnd));
+        app.rootlist.push(Playlist(uri("d")));
+        app.collapsed_folders = vec!["0".into()];
+        let ctx = egui::Context::default();
+        let list =
+            |app: &App| projected_rows(app, &ctx, Filter::Playlists, LibrarySort::Spotify, "");
+        let visible = view(&app, &list(&app).rows);
+        assert_eq!(ids(&visible), ["", "", "d", "b", "c"]);
+        assert_eq!(visible[1].folder.as_ref().unwrap().2, 1);
+        assert_eq!(visible[2].depth, 0);
+        app.library.playlists = Loadable::Loading;
+        assert_eq!(list(&app).rows, [Row::Liked]);
+        app.library.playlists = Loadable::Loaded(Vec::new());
+        assert_eq!(list(&app).rows.len(), 2);
+        app.library.playlists = Loadable::Loading;
+        assert_eq!(list(&app).rows, [Row::Liked]);
+        app.backend.shutdown();
+    }
+
+    #[test]
     fn projections_track_same_size_edits_to_saved_shelves() {
         let mut app = app("projection-shelves");
         let ctx = egui::Context::default();

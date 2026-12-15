@@ -237,12 +237,11 @@ fn projection_key(app: &App, filter: Filter, sort: LibrarySort, needle: &str) ->
                     }
                 }
             }
-            let list = app
-                .library
-                .playlists
-                .get()
-                .map(Vec::as_slice)
-                .unwrap_or_default();
+            let loaded = app.library.playlists.get();
+            // A loaded, empty library can still contain empty folders.
+            // While the list is loading, only Liked Songs is shown.
+            loaded.is_some().hash(&mut hash);
+            let list = loaded.map(Vec::as_slice).unwrap_or_default();
             for playlist in list {
                 playlist.uri.hash(&mut hash);
                 if names {
@@ -614,13 +613,13 @@ pub(super) fn folder_rows(app: &App, entries: &mut Vec<Row>) {
                 .get(uri)
                 .is_some_and(|(_, playlist)| visible(playlist))
     });
-    let mut depth = 0u8;
+    let mut depth = 0usize;
     // Rows inside a rolled-up folder stay off the list; the stack knows
     // how deep the rolled-up one sits.
-    let mut hidden_from: Option<u8> = None;
+    let mut hidden_from = None;
     // Folders emptied by the ownership filter are skipped with their whole
     // subtree; the depth below remembers where the skipped folder started.
-    let mut skipped_from: Option<u8> = None;
+    let mut skipped_from = None;
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for (index, row) in app.rootlist.iter().enumerate() {
         match row {
@@ -638,7 +637,7 @@ pub(super) fn folder_rows(app: &App, entries: &mut Vec<Row>) {
                 let collapsed = app.collapsed_folders.contains(id);
                 entries.push(Row::Folder {
                     index,
-                    depth,
+                    depth: u8::try_from(depth).unwrap_or(u8::MAX),
                     count,
                     collapsed,
                 });
@@ -674,7 +673,7 @@ pub(super) fn folder_rows(app: &App, entries: &mut Vec<Row>) {
                 }
                 entries.push(Row::Playlist {
                     index: *index,
-                    depth,
+                    depth: u8::try_from(depth).unwrap_or(u8::MAX),
                 });
             }
         }
