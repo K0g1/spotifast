@@ -29396,9 +29396,10 @@ mod tests {
         let mut app = headless_app();
         let ctx = egui::Context::default();
         let pass = |app: &mut App| {
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 app.background_frame(ui.ctx())
             });
+            output.textures_delta.clear();
         };
         pass(&mut app);
         app.check_for_updates(false);
@@ -29445,9 +29446,10 @@ mod tests {
             app.settings.set_update_checks(true);
             app.settings.set_automatic_updates(enable_auto);
             let ctx = egui::Context::default();
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 app.background_frame(ui.ctx())
             });
+            output.textures_delta.clear();
             assert_eq!(*app.backend.update_requests.lock().unwrap(), ["automatic"]);
             if enable_auto {
                 app.settings.set_update_checks(false);
