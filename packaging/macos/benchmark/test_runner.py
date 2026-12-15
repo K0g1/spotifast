@@ -5,6 +5,7 @@ import tempfile
 from pathlib import Path
 import unittest
 
+from build import normalize_linker
 from instrument import instrument
 from trials import REVISIONS, schedule, validate_stimulus, verify_binaries
 
@@ -85,6 +86,23 @@ class InputInvariants(unittest.TestCase):
             (path / "stock.bin").write_bytes(b"motion")
             with self.assertRaises(ValueError):
                 verify_binaries(path, records)
+
+    def test_unknown_linker_inputs_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            stock = root / "stock"
+            stock.mkdir()
+            (stock / "build.rs").write_bytes(b"unknown")
+            with self.assertRaisesRegex(RuntimeError, "disposable"):
+                normalize_linker(stock, "stock", root)
+            (root / ".benchmark-scratch").touch()
+            (root / "build.rs").write_bytes(b"unsupported")
+            with self.assertRaisesRegex(RuntimeError, "compiler configuration"):
+                normalize_linker(stock, "stock", root)
+            (stock / ".git").mkdir()
+            with self.assertRaisesRegex(RuntimeError, "disposable"):
+                normalize_linker(stock, "stock", root)
+            self.assertEqual((stock / "build.rs").read_bytes(), b"unknown")
 
     def test_never_instrument_checkouts(self):
         with tempfile.TemporaryDirectory() as d:

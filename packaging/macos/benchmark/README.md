@@ -17,6 +17,12 @@ The job verifies both source trees before extracting disposable archives.
 Both builds use Rust 1.98.0, the arm64 macOS target, deployment target 11.0,
 default features plus `demo`, release optimization and panic unwinding.
 This normalizes the profile for comparison, including OpenGL fallback.
+Both also link the same active Clang compiler runtime: the original v0.18.0
+build script otherwise fails the macOS 11 target link at Soloist's
+`@available` guard on this Xcode version. Only the temporary stock archive's
+`build.rs` is replaced by its hash-pinned counterpart containing that link
+fix. The two source hashes and compiled hashes are recorded in `build.json`.
+No audio logic, availability check or minimum OS is changed.
 These are instrumented source builds, **not** shipping binaries. The only
 dependency patch is an optional [Metal observer](metal/README.md) on a
 local, checksum-verified HAL copy. A build without it can still give valid

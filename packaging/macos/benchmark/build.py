@@ -40,9 +40,30 @@ def checked_source(repo, arm, destination):
     instrument(destination, arm)
 
 
-def build_arm(repo, arm, work, binaries, env):
+# The only difference between these build scripts is linkage of the active
+# Clang's compiler-rt for @available(macOS 14.2, *). Do not change any
+# availability gates, minimum OS, features or playback code in the baseline.
+STOCK_BUILD = "94455b205a786155d9c4b8c4ad48a9f097d54d52ba11f3bd030a5e36e9f5f9f5"
+LINKED_BUILD = "072d8b78dbb5fd62ead640f09be231b8c8a6b91a824e40fe39600b2bbbc13291"
+
+
+def normalize_linker(tree, arm, motion):
+    if not (tree.parent / ".benchmark-scratch").is_file() or (tree / ".git").exists():
+        raise RuntimeError("Only a disposable build archive is allowed")
+    script = tree / "build.rs"
+    expected = {"motion": LINKED_BUILD, "stock": STOCK_BUILD}[arm]
+    linked = (motion / "build.rs").read_bytes()
+    if (hashlib.sha256(script.read_bytes()).hexdigest() != expected
+            or hashlib.sha256(linked).hexdigest() != LINKED_BUILD):
+        raise RuntimeError("Unexpected compiler configuration")
+    if arm == "stock":
+        script.write_bytes(linked)
+
+
+def build_arm(repo, arm, work, binaries, env, motion):
     tree = work / arm
     checked_source(repo, arm, tree)
+    normalize_linker(tree, arm, motion)
     subprocess.run(["cargo", "fetch", "--locked", "--target", TARGET], cwd=tree,
                    check=True, env=env)
     probe = "not applicable"
@@ -59,6 +80,7 @@ def build_arm(repo, arm, work, binaries, env):
                   flush=True)
             tree = work / "motion-no-metal-probe"
             checked_source(repo, arm, tree)
+            normalize_linker(tree, arm, motion)
             probe = "unsupported"
     if probe != "instrumented":
         subprocess.run(BUILD, cwd=tree, env=env, check=True)
@@ -71,6 +93,8 @@ def build_arm(repo, arm, work, binaries, env):
     return {"revision": REVISIONS[arm], "tree": TREES[arm], "original_lock_sha256": LOCK[arm],
             "compiled_lock_sha256": hashlib.sha256((tree/"Cargo.lock").read_bytes()).hexdigest(),
             "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+            "original_build_rs": STOCK_BUILD if arm == "stock" else LINKED_BUILD,
+            "compiled_build_rs": hashlib.sha256((tree/"build.rs").read_bytes()).hexdigest(),
             "metal_probe": probe, "free_gib_after_build": round(shutil.disk_usage(work).free / 2**30, 1)}
 
 
@@ -112,7 +136,7 @@ def main():
         finally:
             (out / "build.json").write_text(json.dumps(evidence, indent=2) + "\n")
         for arm, repo in (("stock", args.stock), ("motion", args.motion)):
-            evidence[arm] = build_arm(repo.resolve(), arm, scratch, binaries, env)
+            evidence[arm] = build_arm(repo.resolve(), arm, scratch, binaries, env, args.motion.resolve())
             (out / "build.json").write_text(json.dumps(evidence, indent=2) + "\n")
             print(arm, evidence[arm], flush=True)
 
