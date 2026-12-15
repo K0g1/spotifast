@@ -196,6 +196,7 @@ func run(pid: Int32, output: URL, metadataOnly: Bool) throws {
     let startedAt = CACurrentMediaTime()
     var window: AppWindow?
     var display: AppDisplay?
+    var displayMetadata: [String: Any]?
     var windowSnapshotFinalized = false
     // Use an availability-scoped object on newer systems only.
     var clockObject: AnyObject?
@@ -218,6 +219,7 @@ func run(pid: Int32, output: URL, metadataOnly: Bool) throws {
             if ((window?.frontmost ?? false) && display != nil)
                 || (window != nil && now - startedAt > 2.0) {
                 windowSnapshotFinalized = true
+                displayMetadata = display?.metadata
                 if !metadataOnly, let display, #available(macOS 14.0, *) {
                     let clock = DisplayClock()
                     clock.start(display.screen)
@@ -272,11 +274,11 @@ func run(pid: Int32, output: URL, metadataOnly: Bool) throws {
         "elapsed_seconds": endedAt - startedAt,
         "host": hostMetadata(),
         "window": nullIfMissing(windowMetadata),
-        "display": nullIfMissing(display?.metadata),
+        "display": nullIfMissing(displayMetadata ?? display?.metadata),
         "clock": [
             "status": clockStatus,
             "source": "NSScreen.displayLink",
-            "timebase": "Mach absolute time; host seconds use the CACurrentMediaTime clock",
+            "timebase": "CACurrentMediaTime",
             "mach_timebase_numer": nullIfMissing(hasTimebase ? timebase.numer : nil),
             "mach_timebase_denom": nullIfMissing(hasTimebase ? timebase.denom : nil),
             "sample_columns": sampleColumns,
