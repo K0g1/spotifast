@@ -1,7 +1,7 @@
 """Offline controls: python3 -m unittest discover -s packaging/macos/benchmark."""
 from __future__ import annotations
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
@@ -449,6 +449,128 @@ class ReportTests(unittest.TestCase):
         self.assertIsNone(scroll["above_1_5x_display_budget"])
         counts = scroll["app_callback_gaps_over_ms"]
         self.assertEqual({key: entry["count"] for key, entry in counts.items()}, {"25": 1, "50": 1, "100": 1})
+
+    def cap_health_fixture(self, capped_ui, *, capped_clock=True, controls=2,
+                           reference_clock=True, reference_hz=120, cap_sha="a"*64,
+                           metal_data=None):
+        for trial in range(1, controls + 1):
+            for arm in ("stock", "motion"):
+                self.run_fixture(
+                    f"{arm}-0-{trial}", arm=arm, trial=trial, ui_data=ui(scroll_hz=reference_hz),
+                    clock_data=reference_clock, meta={"binary_sha256": "a"*64 if arm == "motion" else "c"*64},
+                )
+        return self.run_fixture(
+            "motion-30-1", cap=30, ui_data=capped_ui, clock_data=capped_clock,
+            meta={"binary_sha256": cap_sha}, metal_data=metal_data,
+        )
+
+    @staticmethod
+    def redistribute_scroll_gaps(raw, *, long_gaps, long_ms):
+        """Same work and extent, but a few large stalls inside it."""
+        frames = [row for row in raw["frames"] if 2 <= row[1] < 4]
+        gap_count = len(frames) - 1
+        span = 1.95
+        short_gap = (span - long_gaps * long_ms / 1000) / (gap_count - long_gaps)
+        time = 2.0
+        for i, frame in enumerate(frames):
+            frame[1] = time
+            time += long_ms / 1000 if i % 4 == 0 and i // 4 < long_gaps else short_gap
+        return raw
+
+    def test_severe_underspeed_fails_strict_after_preserving_reports(self):
+        self.cap_health_fixture(ui(scroll_hz=15), capped_clock=display(clock_hz=120))
+        self.assertEqual(self.cli(), 0)
+        with redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(self.cli("--strict", "--expect-pairs", "2", "--expect-caps", "30"), 1)
+        self.assertIn("strict cap health failed", errors.getvalue())
+        data = json.loads((self.out/"summary.json").read_text())
+        health = data["cap_sanity"][0]
+        self.assertEqual(health["state"], "severe_callback_regression")
+        self.assertEqual(health["observed_red_flags"], ["severe_underspeed"])
+        self.assertEqual(health["faster_healthy_control_ids"], ["motion-0-1", "motion-0-2"])
+        self.assertIn("**FAIL:**", (self.out/"summary.md").read_text())
+
+    def test_burst_only_regression_fails_with_approximately_correct_mean_rate(self):
+        capped = self.redistribute_scroll_gaps(ui(scroll_hz=30), long_gaps=6, long_ms=140)
+        run = self.cap_health_fixture(capped)
+        controls = [report.summarize_run(self.out, f"motion-0-{trial}") for trial in (1, 2)]
+        health = report.cap_regression_check(run, controls)
+        self.assertTrue(health["guard_applies"])
+        self.assertEqual(health["observed_red_flags"], ["repeated_long_gaps"])
+        self.assertEqual(health["state"], "severe_callback_regression")
+        self.assertAlmostEqual(health["active_scroll_callback_hz"], 59/1.95)
+        self.assertGreaterEqual(health["active_scroll_gap_p95_ms"], 139)
+        self.assertEqual(health["gaps_over_3_cap_periods"], {"count": 6, "of": 59, "threshold_ms": 100})
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(self.cli("--strict"), 1)
+
+    def test_one_stall_and_all_zero_metal_are_not_severe_regressions(self):
+        capped = self.redistribute_scroll_gaps(ui(scroll_hz=30), long_gaps=1, long_ms=230)
+        row = [1, 1, 0, 1002.12, 0, 1002.13, "queue", "zero"]
+        self.cap_health_fixture(capped, metal_data=metal([row]))
+        health = report.summarize(self.out)["cap_sanity"][0]
+        self.assertTrue(health["guard_applies"])
+        self.assertEqual(health["state"], "consistent_with_callback_ceiling")
+        self.assertEqual(health["gaps_over_3_cap_periods"]["count"], 1)
+        self.assertEqual(self.cli("--strict", "--expect-pairs", "2", "--expect-caps", "30"), 0)
+
+    def test_stale_thin_limited_or_unmeasured_display_never_fails_cap_guard(self):
+        stale = display()
+        stale["clock"]["samples"] = stale["clock"]["samples"][:30]  # all outside 2–4 s
+        thin = display()
+        thin["clock"]["samples"] = thin["clock"]["samples"][120:150]  # stable but little phase coverage
+        limited = display(clock_hz=24, mode_hz=60)
+        mode_only = display(clock_hz=0, mode_hz=120)
+        for clock_data, reason in [
+            (stale, "no sustained"),
+            (thin, "no sustained"),
+            (mode_only, "no sustained"),
+            (limited, "below the requested cap"),
+        ]:
+            with self.subTest(reason=reason):
+                self.cap_health_fixture(ui(scroll_hz=15), capped_clock=clock_data)
+                health = report.summarize(self.out)["cap_sanity"][0]
+                self.assertFalse(health["guard_applies"])
+                self.assertEqual(health["state"], "not_exercised")
+                self.assertEqual(health["observed_red_flags"], ["severe_underspeed"])
+                self.assertIn(reason, health["guard_limitation"])
+                self.assertEqual(self.cli("--strict", "--expect-pairs", "2", "--expect-caps", "30"), 0)
+
+    def test_one_uncapped_control_or_mismatched_binary_does_not_fail_strict(self):
+        self.cap_health_fixture(ui(scroll_hz=15), controls=1)
+        health = report.summarize(self.out)["cap_sanity"][0]
+        self.assertFalse(health["guard_applies"])
+        self.assertIn("two faster", health["guard_limitation"])
+        self.assertEqual(self.cli("--strict", "--expect-pairs", "1", "--expect-caps", "30"), 0)
+
+        self.cap_health_fixture(ui(scroll_hz=15), controls=2, cap_sha="b"*64)
+        health = report.summarize(self.out)["cap_sanity"][0]
+        self.assertFalse(health["guard_applies"])
+        self.assertEqual(health["matched_uncapped_runs"], [])
+        self.assertEqual(health["state"], "not_exercised")
+        self.assertEqual(self.cli("--strict", "--expect-pairs", "2", "--expect-caps", "30"), 0)
+
+    def test_archived_sparse_callback_capture_is_not_severe(self):
+        raw = ui(scroll_hz=15)
+        # Sufficient motion to establish the range, but last observations
+        # trail off and cannot attest the full live active phase.
+        raw["frames"] = [r for r in raw["frames"] if not 3.5 <= r[1] < 4]
+        for i, row in enumerate(raw["frames"]):
+            row[0] = i
+        self.cap_health_fixture(raw)
+        health = report.summarize(self.out)["cap_sanity"][0]
+        self.assertFalse(health["guard_applies"])
+        self.assertEqual(health["state"], "not_exercised")
+        self.assertEqual(self.cli("--strict", "--expect-pairs", "2", "--expect-caps", "30"), 0)
+
+    def test_uncapped_control_must_actually_run_faster(self):
+        self.cap_health_fixture(ui(scroll_hz=15), reference_hz=29)
+        health = report.summarize(self.out)["cap_sanity"][0]
+        self.assertFalse(health["guard_applies"])
+        self.assertEqual(health["state"], "not_exercised")
+        self.assertEqual(health["faster_healthy_control_ids"], [])
+        self.assertIn("faster opportunity", health["reason"])
+
 
     def test_offscreen_or_growing_viewport_disqualifies_same_backend_fixture(self):
         self.run_fixture("stock-0-1", arm="stock")

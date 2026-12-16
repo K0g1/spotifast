@@ -46,6 +46,14 @@ FIXED_CLOCK_TOLERANCE = 0.10
 HOST_TIMESTAMP_TOLERANCE_S = .0001
 MIN_ACTIVE_PRESENTS = 10
 MIN_ACTIVE_PRESENT_COVERAGE = .90
+# Conservative benchmark health guard, not a promise about physical refresh.
+CAP_HEALTH_MIN_RATE = .75
+CAP_HEALTH_BURST_PERIODS = 3
+CAP_HEALTH_BURST_FRACTION = .05
+CAP_HEALTH_MIN_BURSTS = 3
+CAP_HEALTH_MIN_COVERAGE = .90
+CAP_HEALTH_DISPLAY_TOLERANCE = .98
+CAP_HEALTH_MIN_CONTROLS = 2
 
 
 def finite(value, *, minimum=None, maximum=None):
@@ -423,6 +431,7 @@ def clock_metrics(samples, *, reliable):
     return {
         "samples": len(samples), "observer_callback_rate_hz": rate(callback),
         "observed_target_rate_hz": rate(target),
+        "target_span_s": target[-1] - target[0] if len(target) >= 2 else None,
         "observer_callback_interval_ms": quantiles(deltas_ms(callback)),
         "target_interval_ms": target_stats,
         "target_minus_current_ms": horizon,
@@ -696,6 +705,9 @@ def scene(name, bounds, frames, budget, cap, clock, issues, library_toggles):
         "app_callback_gaps_over_ms": {
             str(ms): gaps_above(consecutive_gaps, ms) for ms in (25, 50, 100)
         },
+        "app_callback_gaps_over_3_cap_periods": gaps_above(
+            consecutive_gaps, CAP_HEALTH_BURST_PERIODS * 1000.0 / cap
+        ) if cap else None,
         "missing_ui_sequence_indices": stride_gaps,
         "ui_work_ms": quantiles(f[2] for f in frames),
         "passes": {"total": sum(f[5] for f in frames), "multiple_pass_callbacks": sum(f[5] > 1 for f in frames)},
@@ -1026,7 +1038,7 @@ def active_scroll_rate(run):
 def cap_controls_match(capped, default):
     if any(capped.get(k) != default.get(k) for k in (
             "revision", "os", "arch", "renderer", "adapter", "workload", "requested_size",
-            "host_id", "observers_requested",
+            "host_id", "observers_requested", "binary_sha256",
     )):
         return False
     left, right = (run["phases"]["scroll"] for run in (capped, default))
@@ -1044,39 +1056,122 @@ def cap_controls_match(capped, default):
     return True
 
 
-def cap_sanity_for(runs):
-    """A cap can be exercised only when the same Motion workload already ran faster."""
-    defaults = [(base, hz) for base in runs if base["arm"] == "motion" and base["cap"] == 0
-                and (hz := active_scroll_rate(base)) is not None]
-    for run in runs:
-        if run["arm"] != "motion" or not run["cap"]:
-            continue
-        cap = run["cap"]
-        limit = cap * 1.05
-        observed = active_scroll_rate(run)
-        matched = [(base["id"], hz) for base, hz in defaults if observed is not None
-                   and cap_controls_match(run, base)]
-        ref = quantiles(hz for _, hz in matched)
-        opportunity_hz = run["phases"].get("scroll", {}).get("display_budget", {}).get("hz")
-        if observed is None:
-            state, reason = "not_exercised", "active scroll capture was missing, sparse, unfocused or invalid"
-        elif not matched:
-            state, reason = "not_exercised", "no same-renderer uncapped Motion scroll reference"
-        elif ref["median"] <= limit:
-            if opportunity_hz is not None and opportunity_hz <= limit:
-                state, reason = "display_or_renderer_bound", "uncapped callback cadence and the display budget did not exceed the cap tolerance"
-            else:
-                state, reason = "not_exercised", "uncapped callback cadence did not demonstrate a faster opportunity"
-        elif observed > limit:
-            state, reason = "above_callback_ceiling", "effective app callback cadence exceeded the cap tolerance"
+def cap_display_blocker(run, cap):
+    """Strict health needs sustained observations from the measured capped phase."""
+    phase = run["phases"]["scroll"]
+    if (phase["callback_coverage"] or 0) < CAP_HEALTH_MIN_COVERAGE:
+        return "app callbacks did not cover at least 90% of active scrolling"
+    window = run["display"]["window"]
+    if window.get("frontmost") is False or (window.get("display_intersection_fraction") is not None
+            and window["display_intersection_fraction"] < .95):
+        return "frontmost, fully visible display placement could not be verified"
+    clock = phase["display_clock"]
+    budget = phase["display_budget"]
+    if (budget["source"] != "measured_phase_opportunities"
+            or run["display"]["clock"]["status"] != "available"
+            or not clock or not clock["stable"]
+            or (clock["target_span_s"] or 0) < phase["duration_s"] * CAP_HEALTH_MIN_COVERAGE
+            or (clock["observed_target_rate_hz"] or 0) < budget["hz"] * CAP_HEALTH_MIN_COVERAGE):
+        return "no sustained, phase-aligned display opportunity measurement"
+    if budget["hz"] < cap * CAP_HEALTH_DISPLAY_TOLERANCE:
+        return "the measured display opportunity rate was below the requested cap"
+    return None
+
+
+def cap_regression_check(run, uncapped_runs):
+    """Check one capped Motion run against same-binary uncapped Motion runs.
+
+    Inputs are dicts returned by summarize_run. This intentionally needs no
+    stock arm or Metal trace, so a dedicated capped/uncapped rerun can call
+    it directly. Only fresh, sustained same-phase evidence can fail a gate.
+    """
+    cap = run["cap"]
+    if run["arm"] != "motion" or not cap:
+        raise ValueError("cap_regression_check requires a capped Motion run")
+    limit = cap * 1.05
+    floor = cap * CAP_HEALTH_MIN_RATE
+    observed = active_scroll_rate(run)
+    matched = [
+        (base, hz) for base in uncapped_runs if observed is not None and base["arm"] == "motion"
+        and base["cap"] == 0 and (hz := active_scroll_rate(base)) is not None
+        and cap_controls_match(run, base)
+    ]
+    ref = quantiles(hz for _, hz in matched)
+
+    phase = run["phases"].get("scroll", {})
+    p95_gap = phase.get("app_callback_gap_ms", {}).get("p95")
+    opportunity_hz = phase.get("display_budget", {}).get("hz")
+    burst_gaps = phase.get("app_callback_gaps_over_3_cap_periods")
+    burst_threshold = CAP_HEALTH_BURST_PERIODS * 1000.0 / cap
+    burst_count = (max(CAP_HEALTH_MIN_BURSTS, math.ceil(burst_gaps["of"] * CAP_HEALTH_BURST_FRACTION))
+                   if burst_gaps else None)
+    flags = []
+    if observed is not None and observed < floor:
+        flags.append("severe_underspeed")
+    if burst_count is not None and burst_gaps["count"] >= burst_count:
+        flags.append("repeated_long_gaps")
+
+    faster_healthy = []
+    if observed is None:
+        blocker = "active scroll capture was missing, sparse, unfocused or invalid"
+    else:
+        blocker = cap_display_blocker(run, cap)
+        sha = run.get("binary_sha256")
+        if blocker is None and not re.fullmatch(r"[0-9a-f]{64}", sha or ""):
+            blocker = "no validated binary fingerprint for the capped and uncapped traces"
+        if blocker is None:
+            for base, hz in matched:
+                control_gap = base["phases"]["scroll"]["app_callback_gap_ms"]["p95"]
+                if (base["binary_sha256"] == sha and hz > limit and control_gap is not None
+                        and control_gap <= 2 * 1000.0 / cap and cap_display_blocker(base, cap) is None):
+                    faster_healthy.append(base["id"])
+            faster_healthy = sorted(set(faster_healthy))
+            if len(faster_healthy) < CAP_HEALTH_MIN_CONTROLS:
+                blocker = "need at least two faster, steady uncapped controls from the same binary"
+    guard_applies = blocker is None and ref["median"] is not None and ref["median"] > limit
+    if blocker is None and not guard_applies:
+        blocker = "matched uncapped median did not demonstrate a faster opportunity"
+
+    if observed is None:
+        state, reason = "not_exercised", blocker
+    elif not matched:
+        state, reason = "not_exercised", "no same-binary, same-renderer uncapped Motion scroll reference"
+    elif ref["median"] <= limit:
+        if opportunity_hz is not None and opportunity_hz <= limit:
+            state, reason = "display_or_renderer_bound", "uncapped callback cadence and the display budget did not exceed the cap tolerance"
         else:
-            state, reason = "consistent_with_callback_ceiling", "uncapped Motion ran faster; capped callback cadence stayed within the cap tolerance"
-        yield {
-            "run_id": run["id"], "cap": cap, "trial": run["trial"], "state": state, "reason": reason,
-            "cap_tolerance_hz": limit, "active_scroll_callback_hz": observed,
-            "matched_uncapped_runs": [id_ for id_, _ in matched], "uncapped_callback_hz": ref,
-            "display_opportunity_hz": opportunity_hz,
-        }
+            state, reason = "not_exercised", "uncapped callback cadence did not demonstrate a faster opportunity"
+    elif guard_applies and flags:
+        reasons = []
+        if "severe_underspeed" in flags:
+            reasons.append(f"{observed:.1f} callbacks/s is below the severe underspeed floor of {floor:g}/s")
+        if "repeated_long_gaps" in flags:
+            reasons.append(f"{burst_gaps['count']}/{burst_gaps['of']} callback gaps exceeded {burst_threshold:g} ms")
+        state, reason = "severe_callback_regression", "; ".join(reasons)
+    elif flags:
+        state, reason = "not_exercised", f"slow or bursty callbacks observed, but {blocker}"
+    elif observed > limit:
+        state, reason = "above_callback_ceiling", "effective app callback cadence exceeded the cap tolerance"
+    elif guard_applies:
+        state, reason = "consistent_with_callback_ceiling", "callback cadence stayed within tolerance without severe underspeed or repeated long gaps"
+    else:
+        state, reason = "consistent_with_callback_ceiling", f"no overshoot observed; strict health was inconclusive: {blocker}"
+    return {
+        "run_id": run["id"], "cap": cap, "trial": run["trial"], "state": state, "reason": reason,
+        "cap_tolerance_hz": limit, "active_scroll_callback_hz": observed,
+        "matched_uncapped_runs": [base["id"] for base, _ in matched], "uncapped_callback_hz": ref,
+        "display_opportunity_hz": opportunity_hz,
+        "guard_applies": guard_applies, "guard_limitation": blocker,
+        "faster_healthy_control_ids": faster_healthy, "severe_underspeed_floor_hz": floor,
+        "active_scroll_gap_p95_ms": p95_gap, "gaps_over_3_cap_periods": burst_gaps,
+        "min_long_gap_count_to_fail": burst_count, "observed_red_flags": flags,
+    }
+
+
+def cap_sanity_for(runs):
+    for run in runs:
+        if run["arm"] == "motion" and run["cap"]:
+            yield cap_regression_check(run, runs)
 
 
 
@@ -1101,6 +1196,9 @@ METHODOLOGY = [
     "Cap checks use effective app callback cadence during active scrolling, with 5% tolerance. They "
     "exercise a limit only if comparable uncapped Motion callbacks ran faster. They do not prove "
     "every individual callback met the limit or that a physical display presented at that rate.",
+    "Strict cap health rejects delivery below 75% of target or at least 5% (minimum three) of gaps "
+    "longer than three cap intervals, only with sustained, adequate same-phase display opportunities "
+    "and two faster, steady same-binary controls. Metal presentation outcomes do not determine this gate.",
 ]
 
 
@@ -1220,13 +1318,15 @@ def markdown(report):
         if report["cap_sanity"]:
             lines.extend([
                 "", "## Frame-rate cap sanity checks", "",
-                "| Cap | Active scroll callbacks/s | Matched uncapped callbacks/s, median | Result |",
-                "| ---: | ---: | ---: | --- |",
+                "| Cap | Active scroll callbacks/s | Matched uncapped callbacks/s, median | Gap p95 ms | Gaps >3 cap periods | Result |",
+                "| ---: | ---: | ---: | ---: | ---: | --- |",
             ])
             for cap in report["cap_sanity"]:
                 lines.append(
                     f"| {cap['cap']} | {show(cap['active_scroll_callback_hz'], 1)} | "
-                    f"{show(cap['uncapped_callback_hz']['median'], 1)} | {esc(cap['reason'])} |"
+                    f"{show(cap['uncapped_callback_hz']['median'], 1)} | {show(cap['active_scroll_gap_p95_ms'])} | "
+                    f"{count_gap(cap['gaps_over_3_cap_periods'])} | "
+                    f"{'**FAIL:** ' if cap['state'] == 'severe_callback_regression' else ''}{esc(cap['reason'])} |"
                 )
 
         lines.extend(["", "## Actual Metal drawable timestamps", ""])
@@ -1293,7 +1393,7 @@ def main(args=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("result_folder", type=Path, help="directory with *.run.json and matching traces")
     parser.add_argument("--strict", action="store_true",
-                        help="write reports then return 1 for incomplete run records or missing/unmatched pairs")
+                        help="write reports then return 1 for incomplete/unmatched runs or a verified severe cap regression")
     parser.add_argument("--expect-pairs", type=int, metavar="N",
                         help="require exactly N usable stock/Motion pairs at cap 0")
     parser.add_argument("--expect-caps", type=int, choices=(30, 60, 120), nargs="+",
@@ -1328,6 +1428,11 @@ def main(args=None):
         if any(found[cap] != 1 for cap in set(options.expect_caps)):
             print(f"Expected one complete Motion sanity run per requested cap; found {dict(found)}", file=sys.stderr)
             incomplete = True
+    if options.strict:
+        for check in report["cap_sanity"]:
+            if check["state"] == "severe_callback_regression":
+                print(f"{check['run_id']}: strict cap health failed: {check['reason']}", file=sys.stderr)
+                incomplete = True
     if incomplete:
         return 1
     return 0
