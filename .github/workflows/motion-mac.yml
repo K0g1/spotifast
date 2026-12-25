@@ -1,7 +1,19 @@
 name: Motion • Apple Silicon
 on:
+  pull_request:
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - build.rs
+      - rust-toolchain.toml
+      - native-packages.yaml
+      - packaging/macos/**
+      - src/**
+      - tests/**
+      - .github/workflows/motion-mac.yml
   push:
     branches: [main, "motion/**"]
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
@@ -9,7 +21,7 @@ permissions:
 
 concurrency:
   group: motion-arm64-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: never
@@ -32,13 +44,16 @@ jobs:
           persist-credentials: false
       - name: Build and check the mounted DMG
         run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
           rustup show active-toolchain
           rustc --version
           cmake --version
           bash packaging/macos/motion.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: motion-arm64-${{ github.sha }}
+          name: motion-arm64-${{ github.sha }}-${{ github.run_attempt }}
           path: dist/motion/
           if-no-files-found: error
           compression-level: 0
@@ -51,14 +66,20 @@ jobs:
         run: |
           cargo fmt --all --check
           cargo test --locked --all-targets --features demo
-          cargo test --locked --doc
+          cargo test --locked --all-features --doc
+      - name: Lint and document the native application
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+          cargo doc --locked --all-features --no-deps
       - name: Render isolated sample windows
         run: |
           cargo build --locked --features demo --bin spotifast
           python3 packaging/macos/probe/smoke.py target/debug/spotifast dist/ui --quick
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: motion-ui-${{ github.sha }}
+          name: motion-ui-${{ github.sha }}-${{ github.run_attempt }}
           path: dist/ui/
           if-no-files-found: error
           retention-days: 7

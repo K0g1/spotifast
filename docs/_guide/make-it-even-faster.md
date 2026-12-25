@@ -12,6 +12,9 @@ position once per sort instead of repeatedly searching the full saved order.
 This reduces the work each frame needs for large libraries while preserving
 your chosen sort, pins, and folders.
 
+Saved episodes and podcast pages prepare only the episode rows in view. This
+keeps redraw work small even when thousands of episodes are loaded.
+
 The main window draws as needed and uses the platform's frame pacing.
 **Settings > Appearance > Global frame rate** follows the display by default.
 Choose a lower ceiling to reduce power use when scrolling or animating.

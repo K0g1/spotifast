@@ -3,7 +3,7 @@
 
 Every repository on the account shares one pool of hosted runners, and a
 macOS or Windows on ARM job holds a slot far longer than a Linux one. So a
-pull request tests on Linux and Windows, and the full four-system matrix runs
+pull request tests on Linux, macOS and Windows, and the full four-system matrix runs
 on main, in the merge queue, by hand, and on a pull request that touches the
 dependencies, the CI itself, macOS code, or carries the `all-platforms` label.
 A change to Markdown, the site, or the repository's GitHub settings alone is
@@ -22,11 +22,22 @@ import os
 import subprocess
 
 LABEL = "all-platforms"
-LINUX = "ubuntu-latest"
-PULL_REQUEST = [LINUX, "windows-latest"]
+LINUX = "ubuntu-24.04"
+# Motion's primary platform is macOS, so every code pull request checks it,
+# not only a path whose spelling happens to contain "macos".
+PULL_REQUEST = [LINUX, "macos-latest", "windows-latest"]
 EVERYTHING = [LINUX, "macos-latest", "windows-latest", "windows-11-arm"]
 NO_BUILD = ["docs/*", "*.md", ".github/*"]
-FULL = ["Cargo.toml", "Cargo.lock", ".cargo/*", "rust-toolchain*", "build.rs", ".github/workflows/ci.yml"]
+FULL = [
+    "Cargo.toml",
+    "Cargo.lock",
+    ".cargo/*",
+    "rust-toolchain*",
+    "build.rs",
+    ".github/workflows/ci.yml",
+    ".github/workflows/motion-mac.yml",
+    "packaging/macos/*",
+]
 
 
 def matches(path, globs):
@@ -45,10 +56,7 @@ def scope(event, paths, labels):
         return True, EVERYTHING
     if any(matches(path, FULL) for path in paths):
         return True, EVERYTHING
-    systems = list(PULL_REQUEST)
-    if any("macos" in path.lower() for path in paths):
-        systems.insert(1, "macos-latest")
-    return True, systems
+    return True, list(PULL_REQUEST)
 
 
 def api(path, jq):

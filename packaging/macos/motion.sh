@@ -35,17 +35,6 @@ export MACOSX_DEPLOYMENT_TARGET=11.0
 # Fastframe can catch an early Metal setup panic and retry in OpenGL only
 # if panic unwinding is enabled. Keep this scoped to Motion distribution.
 export CARGO_PROFILE_RELEASE_PANIC=unwind
-# Check the real tap's @available linkage before compiling the full Rust graph.
-# Link only; never start an audio session or ask for capture permission here.
-compiler_rt="$(xcrun --sdk macosx clang++ -print-resource-dir)/lib/darwin/libclang_rt.osx.a"
-[[ -f "$compiler_rt" ]]
-printf 'int main() { return 0; }\n' > "$work/probe.cc"
-xcrun --sdk macosx clang++ -std=c++17 -fobjc-arc -arch arm64 -mmacosx-version-min=11.0 \
-    -c src/soloist/native/macos.mm -o "$work/audio.o"
-xcrun --sdk macosx clang++ -arch arm64 -mmacosx-version-min=11.0 -nodefaultlibs \
-    "$work/probe.cc" "$work/audio.o" -framework Foundation -framework CoreAudio \
-    -framework AudioToolbox -lSystem -lc++ -lobjc "$compiler_rt" -o "$work/probe"
-echo "Verified Soloist audio linkage for arm64 macOS 11+"
 cargo fetch --locked --target aarch64-apple-darwin
 cargo build --locked --target aarch64-apple-darwin --release --bin spotifast
 cargo metadata --locked --offline --filter-platform aarch64-apple-darwin --format-version 1 > "$work/metadata.json"
@@ -91,6 +80,27 @@ if tail -n +2 <<< "$imports" | grep -vE '^[[:space:]]+(/System/Library/|/usr/lib
     echo "The binary links a non-system library" >&2
     exit 1
 fi
+# The bundle promises macOS 11, so a symbol it lacks must be weak or absent.
+nm -m "$bin" > "$work/symbols.txt"
+grep -q 'weak external _OBJC_CLASS_$_CATapDescription' "$work/symbols.txt"
+if grep -E '\(undefined\) external .*(CATapDescription|bad_function_call|basic_(ifstream|stringbuf|[io]?stringstream))' "$work/symbols.txt"; then
+    echo "The binary imports a symbol newer macOS 11 does not provide" >&2
+    exit 1
+fi
+# The runtime OS check must not introduce a deployment-target-only builtin.
+xcrun --sdk macosx clang++ -std=c++17 -fobjc-arc -mmacosx-version-min=11.0 \
+    -c src/soloist/native/macos.mm -o "$work/audio.o"
+nm -u "$work/audio.o" > "$work/audio-undefined.txt"
+if grep -E '__is(Platform|OS)VersionAtLeast' "$work/audio-undefined.txt"; then
+    echo "The Soloist audio check calls a deployment-target-only builtin" >&2
+    exit 1
+fi
+# A missing update job must reach the error handler, not fail during launch.
+set +e
+"$bin" --apply-update "$work/missing-job.json" 2> "$work/update-helper-check.log"
+status=$?
+set -e
+[[ $status -eq 1 && -s "$work/update-helper-check.log" ]]
 if [[ "${GITHUB_ACTIONS:-false}" = true && "${RUNNER_ENVIRONMENT:-}" = github-hosted ]]; then
     swiftc "$here/probe/window.swift" -o "$work/check-window"
     python3 -B "$here/probe/launch.py" "$bin" "$work/check-window"
