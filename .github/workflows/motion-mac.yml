@@ -4,6 +4,8 @@ on:
     paths:
       - Cargo.toml
       - Cargo.lock
+      - .cargo/**
+      - assets/**
       - build.rs
       - rust-toolchain.toml
       - native-packages.yaml
