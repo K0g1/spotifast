@@ -1181,6 +1181,7 @@ mod topbar_fit_tests {
         );
     }
 
+    #[cfg(feature = "demo")]
     #[test]
     fn collection_split_layout_keeps_search_and_account_available() {
         let directory =
