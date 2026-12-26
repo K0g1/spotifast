@@ -23,11 +23,31 @@ fi
 name="spotifast-motion-v$version-macos-arm64.dmg"
 work="$(mktemp -d)"
 mounted=no
+# Spotlight or Launch Services can briefly hold a freshly mounted image. A
+# graceful detach then fails with EBUSY (exit 16), so give those holders time
+# to let go before forcing the temporary image off.
+release_mount() {
+    local attempt
+    for attempt in 1 2 3 4 5; do
+        if hdiutil detach "$work/mount" -quiet; then
+            mounted=no
+            return 0
+        fi
+        if (( attempt < 5 )); then
+            sleep 1
+        fi
+    done
+    echo "DMG mount stayed busy; forcing detach" >&2
+    hdiutil detach "$work/mount" -force -quiet
+    mounted=no
+}
 cleanup() {
     if [[ "$mounted" = yes ]]; then
-        hdiutil detach "$work/mount" -quiet || return
+        release_mount || true
     fi
-    rm -rf "$work"
+    if [[ "$mounted" = no ]]; then
+        rm -rf "$work"
+    fi
 }
 trap cleanup EXIT
 mkdir "$work/image" "$work/mount"
@@ -100,8 +120,7 @@ if [[ "${GITHUB_ACTIONS:-false}" = true && "${RUNNER_ENVIRONMENT:-}" = github-ho
     swiftc "$here/probe/window.swift" -o "$work/check-window"
     python3 -B "$here/probe/launch.py" "$bin" "$work/check-window"
 fi
-hdiutil detach "$work/mount" -quiet
-mounted=no
+release_mount
 mkdir -p "$destination"
 mv "$work/$name" "$destination/"
 (
