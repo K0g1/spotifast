@@ -7877,6 +7877,9 @@ mod tests {
         };
 
         // #given a song playing here with the spectrum chosen
+        // Leave remote artwork out: its colour and cover arrive asynchronously
+        // and wake the context, which is not the visualizer asking for frames.
+        app.remote = None;
         apply_flags(&mut app, None, Some("player-bar-spectrum"));
         draw(&mut app);
         let output = draw(&mut app);
